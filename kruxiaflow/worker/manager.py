@@ -95,7 +95,11 @@ class WorkerManager:
             stop_event.set()
 
         for sig in (signal.SIGINT, signal.SIGTERM):
-            loop.add_signal_handler(sig, signal_handler)
+            try:
+                loop.add_signal_handler(sig, signal_handler)
+            except NotImplementedError:
+                # On Windows, asyncio.run handles Ctrl+C by cancelling the main task.
+                break
 
         try:
             await self.start()
