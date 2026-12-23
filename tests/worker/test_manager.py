@@ -153,6 +153,30 @@ class TestWorkerManagerRunUntilShutdown:
     """Test WorkerManager run_until_shutdown."""
 
     @pytest.mark.asyncio
+    async def test_shutdown_without_signal_support(self):
+        """Ctrl+C under asyncio.run cancels the main task on Windows."""
+        manager = WorkerManager(create_config(), ActivityRegistry())
+        started = asyncio.Event()
+        with (
+            mock.patch.object(
+                asyncio.get_running_loop(),
+                "add_signal_handler",
+                side_effect=NotImplementedError,
+            ),
+            mock.patch.object(manager, "start", side_effect=started.set),
+            mock.patch.object(manager, "stop") as stop,
+        ):
+            task = asyncio.create_task(manager.run_until_shutdown())
+            await asyncio.sleep(0)
+            if task.done():
+                await task
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert started.is_set()
+            stop.assert_awaited_once_with()
+
+    @pytest.mark.asyncio
     async def test_run_until_shutdown_starts_manager(self):
         config = create_config()
         registry = ActivityRegistry()
