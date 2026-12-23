@@ -14,7 +14,14 @@ from textwrap import dedent
 from typing import TYPE_CHECKING, Any, cast
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    field_validator,
+)
 
 from .types import ActivityKey, WorkerName
 
@@ -162,9 +169,21 @@ class RetrySettings(BaseModel):
 
     max_attempts: int = 3
     strategy: BackoffStrategy = BackoffStrategy.EXPONENTIAL
-    base_seconds: float | None = None
+    base_seconds: int | None = Field(default=None, ge=0, le=2**64 - 1)
     factor: float | None = None
-    max_seconds: float | None = None
+    max_seconds: int | None = Field(default=None, ge=0, le=2**64 - 1)
+
+    @field_validator("base_seconds", "max_seconds", mode="wrap")
+    @classmethod
+    def validate_seconds(
+        cls, value: Any, handler: ValidatorFunctionWrapHandler
+    ) -> int | None:
+        try:
+            return handler(value)
+        except ValidationError as exc:
+            raise ValueError(
+                "The server counts whole seconds from 0 to 2**64 - 1"
+            ) from exc
 
 
 class CacheSettings(BaseModel):

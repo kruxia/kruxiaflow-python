@@ -1,6 +1,7 @@
 """Tests for kruxiaflow.models module."""
 
 import pytest
+import yaml
 
 from kruxiaflow.models import (
     Activity,
@@ -38,6 +39,12 @@ class TestRetrySettings:
         assert settings.base_seconds == 1.0
         assert settings.factor == 2.0
         assert settings.max_seconds == 60.0
+
+    @pytest.mark.parametrize("field", ["base_seconds", "max_seconds"])
+    @pytest.mark.parametrize("value", [1.5, -1, 2**64])
+    def test_invalid_retry_seconds(self, field, value):
+        with pytest.raises(ValueError, match="server counts whole seconds"):
+            RetrySettings(**{field: value})
 
 
 class TestCacheSettings:
@@ -339,9 +346,16 @@ class TestActivitySerialization:
         retry = d["settings"]["retry"]
         assert retry["max_attempts"] == 5
         assert retry["strategy"] == "exponential"
-        assert retry["base_seconds"] == 1.0
+        workflow = Workflow(name="probe", activities=[activity])
+        serialized = yaml.safe_load(workflow.to_yaml())["activities"][0]["settings"][
+            "retry"
+        ]
+        assert type(serialized["base_seconds"]) is int
+        assert type(serialized["max_seconds"]) is int
+        assert type(serialized["factor"]) is float
+        assert retry["base_seconds"] == 1
         assert retry["factor"] == 2.0
-        assert retry["max_seconds"] == 60.0
+        assert retry["max_seconds"] == 60
 
     def test_activity_with_scheduled_for_to_dict(self):
         """Test scheduled_for setting serialization."""
