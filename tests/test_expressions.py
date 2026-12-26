@@ -1,5 +1,7 @@
 """Tests for kruxiaflow.expressions module."""
 
+import pytest
+
 from kruxiaflow.expressions import (
     And,
     Comparison,
@@ -211,7 +213,7 @@ class TestOutputRef:
         activity = Activity(key="fetch", worker="std", activity_name="echo")
         ref = activity["data"]
         comparison = ref == None  # noqa: E711
-        assert "null" in str(comparison)
+        assert str(comparison) == "{{fetch.data == none}}"
 
 
 class TestComparison:
@@ -238,7 +240,7 @@ class TestComparison:
         c2 = activity["y"] < 10
         combined = c1 & c2
         assert isinstance(combined, And)
-        assert "(test.x > 5) && (test.y < 10)" in str(combined)
+        assert str(combined) == "{{(test.x > 5) and (test.y < 10)}}"
 
     def test_comparison_or(self):
         activity = Activity(key="test", worker="std", activity_name="echo")
@@ -246,14 +248,14 @@ class TestComparison:
         c2 = activity["y"] < 10
         combined = c1 | c2
         assert isinstance(combined, Or)
-        assert "(test.x > 5) || (test.y < 10)" in str(combined)
+        assert str(combined) == "{{(test.x > 5) or (test.y < 10)}}"
 
     def test_comparison_not(self):
         activity = Activity(key="test", worker="std", activity_name="echo")
         c = activity["x"] > 5
         negated = ~c
         assert isinstance(negated, Not)
-        assert "!(test.x > 5)" in str(negated)
+        assert str(negated) == "{{not (test.x > 5)}}"
 
     def test_complex_combined_condition(self):
         activity = Activity(key="analyze", worker="std", activity_name="echo")
@@ -263,7 +265,7 @@ class TestComparison:
         combined_str = str(combined)
         assert "confidence > 0.8" in combined_str
         assert "sentiment == 'positive'" in combined_str
-        assert "&&" in combined_str
+        assert ") and (" in combined_str
 
 
 class TestSecretRef:
@@ -419,7 +421,7 @@ class TestLiteral:
 
     def test_literal_none(self):
         lit = Literal(None)
-        assert lit._to_template() == "null"
+        assert lit._to_template() == "none"
 
     def test_literal_escapes_quotes(self):
         lit = Literal("it's a test")
@@ -459,7 +461,7 @@ class TestHelperFunctions:
         activity = Activity(key="test", worker="std", activity_name="echo")
         result = and_(activity["a"] > 1, activity["b"] < 10)
         assert isinstance(result, And)
-        assert "&&" in str(result)
+        assert ") and (" in str(result)
 
     def test_and_three_expressions(self):
         activity = Activity(key="test", worker="std", activity_name="echo")
@@ -469,7 +471,7 @@ class TestHelperFunctions:
             activity["c"] == "ok",
         )
         # Should create nested And: And(And(a, b), c)
-        assert "&&" in str(result)
+        assert ") and (" in str(result)
         assert "test.a > 1" in str(result)
         assert "test.c == 'ok'" in str(result)
 
@@ -483,7 +485,7 @@ class TestHelperFunctions:
         activity = Activity(key="test", worker="std", activity_name="echo")
         result = or_(activity["a"] > 1, activity["b"] < 10)
         assert isinstance(result, Or)
-        assert "||" in str(result)
+        assert ") or (" in str(result)
 
     def test_or_three_expressions(self):
         activity = Activity(key="test", worker="std", activity_name="echo")
@@ -492,30 +494,33 @@ class TestHelperFunctions:
             activity["b"] < 10,
             activity["c"] == "ok",
         )
-        assert "||" in str(result)
+        assert ") or (" in str(result)
 
     def test_not_expression(self):
         activity = Activity(key="test", worker="std", activity_name="echo")
         result = not_(activity["valid"])
         assert isinstance(result, Not)
-        assert "!(test.valid)" in str(result)
+        assert str(result) == "{{not (test.valid)}}"
 
     def test_is_null(self):
         activity = Activity(key="test", worker="std", activity_name="echo")
         result = is_null(activity["result"])
         assert isinstance(result, IsNull)
-        assert "test.result == null" in str(result)
+        assert str(result) == "{{(test.result is none) or (test.result is undefined)}}"
 
     def test_is_not_null(self):
         activity = Activity(key="test", worker="std", activity_name="echo")
         result = is_not_null(activity["result"])
         assert isinstance(result, IsNotNull)
-        assert "test.result != null" in str(result)
+        assert (
+            str(result)
+            == "{{not ((test.result is none) or (test.result is undefined))}}"
+        )
 
     def test_contains(self):
         activity = Activity(key="test", worker="std", activity_name="echo")
         result = contains(activity["tags"], "urgent")
-        assert "test.tags contains 'urgent'" in str(result)
+        assert str(result) == "{{'urgent' in test.tags}}"
 
     def test_in_(self):
         activity = Activity(key="test", worker="std", activity_name="echo")
@@ -701,3 +706,65 @@ class TestEnvRefToTemplate:
         # _to_template is called internally but returns just the name
         # The __str__ method wraps it differently
         assert env._to_template() == "DATABASE_URL"
+
+
+class TestTheServersSyntax:
+    """What is written is what the server's templates read.
+
+    The server evaluates a condition with a Jinja-style engine: its words are
+    `and`, `or`, `not`, `in` and `none`. It has no `&&`, `||`, `!`, `contains`
+    or `null`, and a condition written with one of the first four fails the
+    workflow with a template error.
+    """
+
+    @staticmethod
+    def step():
+        return Activity(key="a", worker="std", activity_name="echo")
+
+    def test_every_operator_exactly(self):
+        a = self.step()
+        written = {
+            "and": (a["n"] > 1) & (a["label"] == "urgent"),
+            "or": (a["n"] > 100) | (a["label"] == "urgent"),
+            "not": ~(a["n"] > 100),
+            "and_": and_(a["n"] > 1, a["n"] < 10, a["ok"] == True),  # noqa: E712
+            "or_": or_(a["n"] > 1, a["n"] < 10),
+            "not_": not_(a["n"] > 1),
+            "is_null": is_null(a["x"]),
+            "is_not_null": is_not_null(a["x"]),
+            "contains": contains(a["text"], "error"),
+            "in_": in_(a["label"], ["urgent", "high"]),
+            "eq_none": a["x"] == None,  # noqa: E711
+            "ne_none": a["x"] != None,  # noqa: E711
+            "nested": ((a["n"] > 1) & (a["label"] == "urgent")) | ~is_null(a["x"]),
+        }
+        assert {name: str(expr) for name, expr in written.items()} == {
+            "and": "{{(a.n > 1) and (a.label == 'urgent')}}",
+            "or": "{{(a.n > 100) or (a.label == 'urgent')}}",
+            "not": "{{not (a.n > 100)}}",
+            "and_": "{{((a.n > 1) and (a.n < 10)) and (a.ok == true)}}",
+            "or_": "{{(a.n > 1) or (a.n < 10)}}",
+            "not_": "{{not (a.n > 1)}}",
+            "is_null": "{{(a.x is none) or (a.x is undefined)}}",
+            "is_not_null": "{{not ((a.x is none) or (a.x is undefined))}}",
+            "contains": "{{'error' in a.text}}",
+            "in_": "{{a.label in ['urgent', 'high']}}",
+            "eq_none": "{{a.x == none}}",
+            "ne_none": "{{a.x != none}}",
+            "nested": (
+                "{{((a.n > 1) and (a.label == 'urgent')) or "
+                "(not ((a.x is none) or (a.x is undefined)))}}"
+            ),
+        }
+
+    @pytest.mark.parametrize("absent", ["&&", "||", "!(", " contains ", "null"])
+    def test_nothing_the_server_does_not_read(self, absent):
+        a = self.step()
+        everything = and_(
+            (a["n"] > 1) | ~(a["m"] < 2),
+            or_(is_null(a["x"]), is_not_null(a["y"])),
+            not_(contains(a["text"], "error")),
+            in_(a["label"], ["urgent"]),
+            a["z"] == None,  # noqa: E711
+        )
+        assert absent not in str(everything)

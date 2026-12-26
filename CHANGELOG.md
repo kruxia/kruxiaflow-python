@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Conditions are written in the server's syntax (#18).** `&`, `|`, `~`,
+  `and_()`, `or_()`, `not_()` and `contains()` wrote `&&`, `||`, `!` and
+  `contains`, which the server's templates don't have: a condition that used
+  one deployed, and then failed the workflow with a template error. They now
+  write `and`, `or`, `not` and `in`.
+  - A comparison with `None` writes `none`. It wrote `null`, which the server
+    reads as a name that isn't defined, so `x == None` was false for a value
+    that is `null`.
+  - `is_null(x)` is true when `x` is `null` or is not there, and
+    `is_not_null(x)` is its opposite. Before, `is_null` was true only for a
+    value that was not there, and `is_not_null` was true for `null`.
+
 ### Changed
 
 - Package version is now derived from the git tag via `hatch-vcs`;
