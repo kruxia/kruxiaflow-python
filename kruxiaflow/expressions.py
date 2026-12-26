@@ -115,7 +115,8 @@ class Literal(Expression):
         if isinstance(self._value, bool):
             return "true" if self._value else "false"
         if self._value is None:
-            return "null"
+            # The server's templates have `none`; `null` is not a word there
+            return "none"
         if isinstance(self._value, str):
             escaped = self._value.replace("'", "\\'")
             return f"'{escaped}'"
@@ -504,7 +505,7 @@ class And(Expression):
     def _to_template(self) -> str:
         left_str = self.left._to_template()
         right_str = self.right._to_template()
-        return f"({left_str}) && ({right_str})"
+        return f"({left_str}) and ({right_str})"
 
     def __repr__(self) -> str:
         return f"And({self.left!r}, {self.right!r})"
@@ -527,7 +528,7 @@ class Or(Expression):
     def _to_template(self) -> str:
         left_str = self.left._to_template()
         right_str = self.right._to_template()
-        return f"({left_str}) || ({right_str})"
+        return f"({left_str}) or ({right_str})"
 
     def __repr__(self) -> str:
         return f"Or({self.left!r}, {self.right!r})"
@@ -547,7 +548,7 @@ class Not(Expression):
         self.expr = expr
 
     def _to_template(self) -> str:
-        return f"!({self.expr._to_template()})"
+        return f"not ({self.expr._to_template()})"
 
     def __repr__(self) -> str:
         return f"Not({self.expr!r})"
@@ -559,44 +560,49 @@ class Not(Expression):
 
 
 class IsNull(Expression):
-    """Check if a value is null.
+    """Check if a value is null: it is `null`, or it is not there at all.
 
     Example:
-        is_null(check["result"])  # True if result is null
+        is_null(check["result"])  # True if result is null or missing
     """
 
     def __init__(self, expr: Expression):
         self.expr = expr
 
     def _to_template(self) -> str:
-        return f"{self.expr._to_template()} == null"
+        expr = self.expr._to_template()
+        return f"({expr} is none) or ({expr} is undefined)"
 
     def __repr__(self) -> str:
         return f"IsNull({self.expr!r})"
 
 
 class IsNotNull(Expression):
-    """Check if a value is not null.
+    """Check if a value is there and is not `null`.
 
     Example:
-        is_not_null(check["result"])  # True if result is not null
+        is_not_null(check["result"])  # True if result has a value
     """
 
     def __init__(self, expr: Expression):
         self.expr = expr
 
     def _to_template(self) -> str:
-        return f"{self.expr._to_template()} != null"
+        expr = self.expr._to_template()
+        return f"not (({expr} is none) or ({expr} is undefined))"
 
     def __repr__(self) -> str:
         return f"IsNotNull({self.expr!r})"
 
 
 class Contains(Expression):
-    """Check if a collection contains a value.
+    """Check if a collection contains a value, or a string a substring.
+
+    Written as the server's `in`: `contains(a, b)` is `b in a`.
 
     Example:
         contains(check["tags"], "urgent")  # True if tags contains "urgent"
+        contains(check["text"], "error")  # True if text has "error" in it
     """
 
     def __init__(self, collection: Expression, value: Expression):
@@ -606,7 +612,7 @@ class Contains(Expression):
     def _to_template(self) -> str:
         coll_str = self.collection._to_template()
         val_str = self.value._to_template()
-        return f"{coll_str} contains {val_str}"
+        return f"{val_str} in {coll_str}"
 
     def __repr__(self) -> str:
         return f"Contains({self.collection!r}, {self.value!r})"
