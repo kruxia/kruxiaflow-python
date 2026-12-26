@@ -379,13 +379,14 @@ Reference your custom worker in workflow definitions:
 from kruxiaflow import Activity, Workflow
 
 # Use your custom worker
-process = (
-    Activity(key="process")
-    .with_worker("my-python-worker", "process_data")  # worker name, activity name
-    .with_params(data=["item1", "item2", "item3"])
+process = Activity(
+    key="process",
+    worker="my-python-worker",  # worker name
+    activity_name="process_data",  # activity name
+    parameters={"data": ["item1", "item2", "item3"]},
 )
 
-workflow = Workflow(name="my_workflow").with_activities(process)
+workflow = Workflow(name="my_workflow", activities=[process])
 ```
 
 ## Complete Example

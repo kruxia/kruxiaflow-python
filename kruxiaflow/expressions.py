@@ -8,26 +8,44 @@ Example:
     from kruxiaflow import Activity, Dependency
     from kruxiaflow.expressions import Input, workflow, and_, is_null
 
-    check = Activity(key="check").with_worker("std", "http_request")
+    check = Activity(key="check", worker="std", activity_name="http_request")
 
     # Simple condition
-    success = Activity(key="success").with_dependencies(
-        Dependency.on(check, check["status"] == "ok")
+    success = Activity(
+        key="success",
+        worker="std",
+        activity_name="echo",
+        depends_on=[Dependency.on(check, check["response.status"] == 200)],
     )
 
     # Complex condition with operators
-    guarded = Activity(key="guarded").with_dependencies(
-        Dependency.on(check,
-            (check["status"] == "ok") & (check["score"] > 0.8)
-        )
+    guarded = Activity(
+        key="guarded",
+        worker="std",
+        activity_name="echo",
+        depends_on=[
+            Dependency.on(
+                check,
+                (check["response.status"] == 200)
+                & (check["response.body.score"] > 0.8),
+            )
+        ],
     )
 
     # Using helper functions
-    safe = Activity(key="safe").with_dependencies(
-        Dependency.on(check, and_(
-            ~is_null(check["result"]),
-            check["result.count"] > 0
-        ))
+    safe = Activity(
+        key="safe",
+        worker="std",
+        activity_name="echo",
+        depends_on=[
+            Dependency.on(
+                check,
+                and_(
+                    ~is_null(check["response.body.result"]),
+                    check["response.body.result.count"] > 0,
+                ),
+            )
+        ],
     )
 """
 
@@ -134,10 +152,11 @@ class Input(Expression):
     Example:
         user_text = Input("text", type=str, required=True)
 
-        analyze = (
-            Activity(key="analyze")
-            .with_worker("std", "llm_prompt")
-            .with_params(prompt=f"Analyze: {user_text}")
+        analyze = Activity(
+            key="analyze",
+            worker="std",
+            activity_name="llm_prompt",
+            parameters={"prompt": f"Analyze: {user_text}"},
         )
     """
 
@@ -216,10 +235,11 @@ class SecretRef(Expression):
     Example:
         api_key = SecretRef("api_key")
 
-        call_api = (
-            Activity(key="call_api")
-            .with_worker("std", "http_request")
-            .with_params(headers={"Authorization": f"Bearer {api_key}"})
+        call_api = Activity(
+            key="call_api",
+            worker="std",
+            activity_name="http_request",
+            parameters={"headers": {"Authorization": f"Bearer {api_key}"}},
         )
     """
 
@@ -251,10 +271,11 @@ class EnvRef(Expression):
     Example:
         db_url = EnvRef("DATABASE_URL")
 
-        query = (
-            Activity(key="query")
-            .with_worker("std", "postgres_query")
-            .with_params(database_url=db_url)
+        query = Activity(
+            key="query",
+            worker="std",
+            activity_name="postgres_query",
+            parameters={"db_url": db_url},
         )
     """
 
@@ -286,17 +307,20 @@ class EnvRef(Expression):
 class _WorkflowMeta:
     """Accessor for workflow metadata fields.
 
-    Provides attribute access to workflow metadata like id, name, etc.
+    Provides attribute access to workflow metadata: the server has `id` and
+    `status`.
 
     Example:
         from kruxiaflow.expressions import workflow
 
-        activity = (
-            Activity(key="log")
-            .with_params(
-                workflow_id=workflow.id,
-                workflow_name=workflow.name,
-            )
+        activity = Activity(
+            key="log",
+            worker="std",
+            activity_name="echo",
+            parameters={
+                "workflow_id": workflow.id,
+                "workflow_status": workflow.status,
+            },
         )
     """
 
@@ -351,23 +375,33 @@ class OutputRef(Expression):
     Supports comparison operators for use in Dependency conditions.
 
     Example:
-        analyze = Activity(key="analyze").with_worker("std", "llm_prompt")
+        classify = Activity(key="classify", worker="std", activity_name="echo")
 
         # Access output field
-        sentiment = analyze["sentiment"]
+        sentiment = classify["echo.sentiment"]
 
         # Use in dependency conditions
-        notify = (
-            Activity(key="notify")
-            .with_dependencies(Dependency.on(analyze, analyze["confidence"] > 0.8))
+        notify = Activity(
+            key="notify",
+            worker="std",
+            activity_name="http_request",
+            depends_on=[
+                Dependency.on(classify, classify["echo.confidence"] > 0.8)
+            ],
         )
 
         # Complex conditions
-        alert = (
-            Activity(key="alert")
-            .with_dependencies(Dependency.on(analyze,
-                (analyze["confidence"] > 0.8) & (analyze["sentiment"] == "negative")
-            ))
+        alert = Activity(
+            key="alert",
+            worker="std",
+            activity_name="http_request",
+            depends_on=[
+                Dependency.on(
+                    classify,
+                    (classify["echo.confidence"] > 0.8)
+                    & (classify["echo.sentiment"] == "negative"),
+                )
+            ],
         )
     """
 

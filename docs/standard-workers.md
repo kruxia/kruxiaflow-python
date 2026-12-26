@@ -118,7 +118,7 @@ from kruxiaflow import ScriptActivity, Workflow
 
 # Using ScriptActivity.from_function (recommended)
 @ScriptActivity.from_function(
-    inputs={"records": fetch["response.json"]},
+    inputs={"records": fetch["response.body"]},
     depends_on=["fetch"],
 )
 async def transform(records):
@@ -133,12 +133,13 @@ async def transform(records):
 # Or using Activity with script parameter (if needed)
 from kruxiaflow import Activity
 
-transform_alt = (
-    Activity(key="transform_alt")
-    .with_worker("py-std", "script")  # ← worker defaults to py-std
-    .with_params(
-        inputs={"records": fetch["response.json"]},
-        script="""
+transform_alt = Activity(
+    key="transform_alt",
+    worker="py-std",
+    activity_name="script",
+    parameters={
+        "inputs": {"records": fetch["response.body"]},
+        "script": """
 import pandas as pd
 import duckdb
 
@@ -147,12 +148,12 @@ result = duckdb.sql("SELECT * FROM df WHERE value > 100").df()
 
 OUTPUT = {"rows": len(result), "data": result.to_dict()}
 """,
-    )
-    .with_dependencies(fetch)
+    },
+    depends_on=["fetch"],
 )
 ```
 
-Note: The outer Python code (importing `Activity`, calling `.with_worker()`) runs at **definition time** to build the workflow. The `script` string runs on the **worker container** at execution time.
+Note: The outer Python code (importing `Activity`, constructing it) runs at **definition time** to build the workflow. The `script` string runs on the **worker container** at execution time.
 
 ## Use Case Examples
 
@@ -164,7 +165,7 @@ Note: The outer Python code (importing `Activity`, calling `.with_worker()`) run
   activity_name: script
   parameters:
     inputs:
-      records: "{{fetch_data.response.json}}"
+      records: "{{fetch_data.response.body}}"
     script: |
       import pandas as pd
       import duckdb

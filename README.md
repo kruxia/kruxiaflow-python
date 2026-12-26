@@ -133,7 +133,8 @@ The Python SDK has two distinct contexts:
 │  Describes WHAT to run. Compiles to YAML and deploys to API.     │
 │                                                                  │
 │  from kruxiaflow import Activity, Workflow                       │
-│  activity = Activity(key="process").with_worker("std", "analyze")│
+│  activity = Activity(key="process", worker="std",                │
+│                      activity_name="analyze")                    │
 └──────────────────────────────────────────────────────────────────┘
                               │ deploys to
                               ▼
@@ -200,6 +201,14 @@ for good fails the workflow. With it, a step conditioned on a failure
 ```python
 from kruxiaflow import Dependency, SuccessSettings, Workflow, WorkflowSettings
 
+best = Activity(
+    key="best",
+    worker="std",
+    activity_name="llm_prompt",
+    parameters={"model": "anthropic/claude-sonnet-4-5-20250929", "prompt": "..."},
+)
+
+# Runs only when `best` failed
 fallback = Activity(
     key="fallback",
     worker="std",
@@ -208,7 +217,7 @@ fallback = Activity(
     depends_on=[Dependency.on(best, best.failed)],
 )
 
-workflow = Workflow(
+answer = Workflow(
     name="answer",
     activities=[best, fallback],
     settings=WorkflowSettings(
@@ -232,12 +241,24 @@ SQLAlchemy-style operators for conditional dependencies:
 ```python
 from kruxiaflow import Dependency
 
-# Conditional dependency: only run if confidence > 0.8
+# Conditional dependency: only save a reply of more than 100 tokens
 save = Activity(
     key="save",
-    ...
-).with_dependencies(
-    Dependency.on(analyze, analyze["confidence"] > 0.8)
+    worker="std",
+    activity_name="postgres_query",
+    parameters={
+        "db_url": db_url,
+        "query": "INSERT INTO analyses (content) VALUES ($1)",
+        "params": [analyze["result.content"]],
+    },
+    depends_on=[
+        Dependency.on(analyze, analyze["result.usage.total_tokens"] > 100),
+    ],
+)
+
+# Combine conditions with & (AND), | (OR) and ~ (NOT)
+long_from_anthropic = (analyze["result.usage.total_tokens"] > 400) & (
+    analyze["result.provider"] == "anthropic"
 )
 ```
 
@@ -249,7 +270,7 @@ Access nested JSON paths from upstream activity outputs:
 # Dot-notation paths into activity outputs
 analyze["result.content"]
 analyze["result.usage.total_tokens"]
-fetch["response.body.properties.periods[0].temperature"]
+fetch_weather["response.body.properties.periods[0].temperature"]
 ```
 
 ### YAML Export
@@ -258,10 +279,10 @@ Every workflow compiles to YAML that deploys directly to the Kruxia Flow API:
 
 ```python
 # Print compiled YAML
-print(workflow)
+print(weather_workflow)
 
 # Or get the YAML string
-yaml_str = workflow.to_yaml()
+yaml_str = weather_workflow.to_yaml()
 ```
 
 ### Async Client
@@ -270,9 +291,9 @@ yaml_str = workflow.to_yaml()
 from kruxiaflow import AsyncKruxiaFlow
 
 async def main():
-    client = AsyncKruxiaFlow(api_url="http://localhost:8080")
-    await client.deploy(workflow)
-    instance = await client.start_workflow("my_workflow", inputs={...})
+    async with AsyncKruxiaFlow(api_url="http://localhost:8080") as client:
+        await client.deploy(weather_workflow)
+        status = await client.get_workflow("a-workflow-id")
 ```
 
 ## Standard Python Worker (py-std)

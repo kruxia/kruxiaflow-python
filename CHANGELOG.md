@@ -76,6 +76,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     value that was not there, and `is_not_null` was true for `null`.
 
 
+- **The docs use the API the SDK has (#17).** The quick start, the workflow
+  definitions guide, the README and the docstrings built workflows with
+  chained `.with_*()` methods that were never written; the quick start's first
+  example failed on its first statement. They are rewritten to the
+  constructor form (`Activity(key=..., worker=..., activity_name=...,
+  parameters=..., depends_on=[...])`), with activities, parameters and output
+  paths the standard worker has. They also say `KRUXIAFLOW_TOKEN`, the
+  variable the client reads (the docs' half of #3), and no longer set a
+  version, a namespace or inputs on a `Workflow`.
+- **The docs' code is run by the tests** (`tests/test_docs.py`): the Python
+  blocks of the README, the quick start and the definitions guide run in
+  order, every workflow and activity they build is checked against the
+  server's shape, and no doc or docstring may call a `.with_*()` method that
+  no SDK class has.
+
 ### Changed
 
 - Package version is now derived from the git tag via `hatch-vcs`;
