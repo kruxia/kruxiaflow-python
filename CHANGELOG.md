@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`Activity.succeeded` compares with `completed` (#11).** It wrote
+  `{{ key.status == 'succeeded' }}`, a status the server doesn't have, so the
+  condition was false for every activity: a step that depended on it was
+  skipped, and the workflow still ended `completed`. The server's statuses are
+  now listed in one place, `ActivityStatus`, which `failed` and `succeeded`
+  use. `Activity.status_is(status)` writes the condition for any of them and
+  refuses a name the server doesn't have.
+
 ### Changed
 
 - Package version is now derived from the git tag via `hatch-vcs`;

@@ -93,6 +93,22 @@ class BudgetAction(str, Enum):
     CONTINUE = "continue"
 
 
+class ActivityStatus(str, Enum):
+    """The statuses the server gives an activity.
+
+    These are the values a condition can compare `{{ activity.status }}` with.
+    The server has no other status: a condition that names one (such as
+    `'succeeded'`) is false for every activity.
+    """
+
+    NOT_SCHEDULED = "not_scheduled"
+    PENDING = "pending"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+
+
 class OutputType(str, Enum):
     """Activity output type."""
 
@@ -387,13 +403,14 @@ class Activity(BaseModel):
                 depends_on=[Dependency.on(process, process.failed)],
             )
         """
-        return f"{{{{ {self.key}.status == 'failed' }}}}"
+        return self.status_is(ActivityStatus.FAILED)
 
     @property
     def succeeded(self) -> str:
         """Condition expression for activity success.
 
-        Use in Dependency to run an activity only if this one succeeded.
+        Use in Dependency to run an activity only if this one succeeded. The
+        server's name for that status is `completed`.
 
         Example:
             next_step = Activity(
@@ -403,7 +420,39 @@ class Activity(BaseModel):
                 depends_on=[Dependency.on(process, process.succeeded)],
             )
         """
-        return f"{{{{ {self.key}.status == 'succeeded' }}}}"
+        return self.status_is(ActivityStatus.COMPLETED)
+
+    def status_is(self, status: ActivityStatus | str) -> str:
+        """Condition expression that holds when this activity has `status`.
+
+        Args:
+            status: One of the server's activity statuses (`ActivityStatus`,
+                or its name as a string)
+
+        Returns:
+            Condition expression for use in a `Dependency`
+
+        Raises:
+            ValueError: If the server has no such status, since the condition
+                would never hold
+
+        Example:
+            cleanup = Activity(
+                key="cleanup",
+                worker="std",
+                activity_name="http_request",
+                depends_on=[Dependency.on(upload, upload.status_is("skipped"))],
+            )
+        """
+        try:
+            known = ActivityStatus(status)
+        except ValueError:
+            names = ", ".join(s.value for s in ActivityStatus)
+            raise ValueError(
+                f"'{status}' is not an activity status. The server's activity "
+                f"statuses are: {names}"
+            ) from None
+        return f"{{{{ {self.key}.status == '{known.value}' }}}}"
 
     # -------------------------------------------------------------------------
     # Serialization

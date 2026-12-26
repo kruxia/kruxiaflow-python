@@ -5,6 +5,7 @@ import pytest
 from kruxiaflow.models import (
     Activity,
     ActivitySettings,
+    ActivityStatus,
     BackoffStrategy,
     BudgetAction,
     BudgetSettings,
@@ -107,7 +108,7 @@ class TestDependency:
     def test_dependency_with_conditions(self):
         dep = Dependency(
             activity_key="step1",
-            conditions=["{{ step1.status }} == 'succeeded'"],
+            conditions=["{{ step1.status == 'completed' }}"],
         )
         assert dep.activity_key == "step1"
         assert len(dep.conditions) == 1
@@ -248,8 +249,56 @@ class TestActivityOutputReference:
         assert "process.status == 'failed'" in activity.failed
 
     def test_succeeded_property(self):
+        # The server's status for an activity that succeeded is `completed`;
+        # it has no `succeeded`
         activity = Activity(key="process", activity_name="echo")
-        assert "process.status == 'succeeded'" in activity.succeeded
+        assert activity.succeeded == "{{ process.status == 'completed' }}"
+
+    def test_failed_property_is_the_whole_condition(self):
+        activity = Activity(key="process", activity_name="echo")
+        assert activity.failed == "{{ process.status == 'failed' }}"
+
+    def test_status_helpers_name_statuses_the_server_has(self):
+        """Every helper compares with one of the server's activity statuses."""
+        activity = Activity(key="process", activity_name="echo")
+        server_statuses = {
+            "not_scheduled",
+            "pending",
+            "running",
+            "completed",
+            "failed",
+            "skipped",
+        }
+        assert {status.value for status in ActivityStatus} == server_statuses
+        for condition in (activity.failed, activity.succeeded):
+            compared_with = condition.split("'")[1]
+            assert compared_with in server_statuses
+
+    @pytest.mark.parametrize("status", list(ActivityStatus))
+    def test_status_is_for_each_status(self, status):
+        activity = Activity(key="process", activity_name="echo")
+        expected = f"{{{{ process.status == '{status.value}' }}}}"
+        assert activity.status_is(status) == expected
+        assert activity.status_is(status.value) == expected
+
+    def test_status_is_refuses_a_status_the_server_does_not_have(self):
+        activity = Activity(key="process", activity_name="echo")
+        with pytest.raises(ValueError, match="'succeeded' is not an activity status"):
+            activity.status_is("succeeded")
+
+    def test_succeeded_in_a_dependency(self):
+        process = Activity(key="process", activity_name="echo")
+        next_step = Activity(
+            key="next_step",
+            activity_name="echo",
+            depends_on=[Dependency.on(process, process.succeeded)],
+        )
+        assert next_step.to_dict()["depends_on"] == [
+            {
+                "activity_key": "process",
+                "conditions": ["{{ process.status == 'completed' }}"],
+            }
+        ]
 
 
 class TestActivitySerialization:
