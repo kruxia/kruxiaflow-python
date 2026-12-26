@@ -68,6 +68,7 @@ from .client import (
     DeploymentError,
     KruxiaFlow,
     KruxiaFlowError,
+    WorkflowAlreadyEndedError,
     WorkflowNotFoundError,
 )
 from .expressions import (
@@ -172,6 +173,7 @@ __all__ = [
     "ScriptActivity",
     "SecretRef",
     "Workflow",
+    "WorkflowAlreadyEndedError",
     "WorkflowNotFoundError",
     "WorkflowRef",
     # Version

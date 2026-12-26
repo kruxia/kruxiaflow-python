@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`cancel_workflow` says when a workflow has already ended (#2).** The
+  server has had a cancel operation since 0.13.0, so the method works; it
+  did not when #2 was written. A workflow that has already completed or
+  failed is answered with 409, which the client reported as a plain
+  `KruxiaFlowError` with the response body in its text. It now raises
+  `WorkflowAlreadyEndedError` (a `KruxiaFlowError`) with the server's
+  reason. The docstrings and `docs/workflow-definitions.md` say what
+  cancelling does, and that a server before 0.13.0 answers 404.
+
 ### Changed
 
 - Package version is now derived from the git tag via `hatch-vcs`;

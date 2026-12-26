@@ -24,6 +24,24 @@ class WorkflowNotFoundError(KruxiaFlowError):
     """Workflow not found."""
 
 
+class WorkflowAlreadyEndedError(KruxiaFlowError):
+    """The workflow has already completed or failed, so it cannot be cancelled."""
+
+
+def _conflict_message(response: httpx.Response, workflow_id: str) -> str:
+    """The server's reason for a 409, or a plain one if it gave none."""
+    try:
+        message = response.json()["error"]["message"]
+    except (ValueError, KeyError, TypeError):
+        message = None
+    if isinstance(message, str) and message:
+        return message
+    return (
+        f"Workflow '{workflow_id}' has already completed or failed and "
+        "cannot be cancelled"
+    )
+
+
 class KruxiaFlow:
     """API client for Kruxia Flow server.
 
@@ -222,13 +240,27 @@ class KruxiaFlow:
             raise KruxiaFlowError(f"Request failed: {e}") from e
 
     def cancel_workflow(self, workflow_id: str) -> None:
-        """Cancel a running workflow.
+        """Cancel a workflow that has not ended.
+
+        Needs a Kruxia Flow server at 0.13.0 or later; an earlier server has
+        no cancel operation and answers 404, which is reported as
+        `WorkflowNotFoundError`.
+
+        The request is accepted and applied in order with the workflow's other
+        events, normally within milliseconds: read the status with
+        `get_workflow` to see `cancelled`. Nothing more is scheduled for the
+        workflow. Activities a worker is already running are not interrupted;
+        they finish and are recorded. Cancelling a workflow that is already
+        cancelled is not an error.
 
         Args:
             workflow_id: Unique workflow execution ID
 
         Raises:
             WorkflowNotFoundError: If workflow not found
+            WorkflowAlreadyEndedError: If the workflow has already completed
+                or failed. A workflow that ends before the request is applied
+                keeps the status it ended with
             KruxiaFlowError: If cancellation fails
         """
         try:
@@ -240,6 +272,10 @@ class KruxiaFlow:
             if e.response.status_code == 404:
                 raise WorkflowNotFoundError(
                     f"Workflow '{workflow_id}' not found"
+                ) from e
+            if e.response.status_code == 409:
+                raise WorkflowAlreadyEndedError(
+                    _conflict_message(e.response, workflow_id)
                 ) from e
             raise KruxiaFlowError(
                 f"Failed to cancel workflow: {e.response.status_code} - {e.response.text}"
@@ -402,10 +438,19 @@ class AsyncKruxiaFlow:
             raise KruxiaFlowError(f"Request failed: {e}") from e
 
     async def cancel_workflow(self, workflow_id: str) -> None:
-        """Cancel a running workflow.
+        """Cancel a workflow that has not ended.
+
+        Needs a Kruxia Flow server at 0.13.0 or later. See
+        `KruxiaFlow.cancel_workflow`.
 
         Args:
             workflow_id: Unique workflow execution ID
+
+        Raises:
+            WorkflowNotFoundError: If workflow not found
+            WorkflowAlreadyEndedError: If the workflow has already completed
+                or failed
+            KruxiaFlowError: If cancellation fails
         """
         try:
             response = await self._client.post(
@@ -418,6 +463,10 @@ class AsyncKruxiaFlow:
             if e.response.status_code == 404:
                 raise WorkflowNotFoundError(
                     f"Workflow '{workflow_id}' not found"
+                ) from e
+            if e.response.status_code == 409:
+                raise WorkflowAlreadyEndedError(
+                    _conflict_message(e.response, workflow_id)
                 ) from e
             raise KruxiaFlowError(
                 f"Failed to cancel workflow: {e.response.status_code} - {e.response.text}"
