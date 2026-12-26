@@ -12,6 +12,8 @@ from kruxiaflow.models import (
     Workflow,
 )
 
+from .server_shape import assert_server_shape
+
 
 class TestSimpleWorkflowYAML:
     """Tests for simple workflow YAML serialization."""
@@ -216,16 +218,16 @@ class TestActivitySettingsYAML:
             worker="std",
             activity_name="http_request",
             parameters={"url": "https://api.example.com"},
-            settings=ActivitySettings(cache=CacheSettings(ttl=3600, key="custom_key")),
+            settings=ActivitySettings(cache=CacheSettings(ttl=3600)),
         )
         wf = Workflow(name="cache", activities=[activity])
         yaml_str = wf.to_yaml()
         data = yaml.safe_load(yaml_str)
+        assert_server_shape(data)
 
-        cache_settings = data["activities"][0]["settings"]["cache"]
-        assert cache_settings["enabled"] is True
-        assert cache_settings["ttl"] == 3600
-        assert cache_settings["key"] == "custom_key"
+        settings = data["activities"][0]["settings"]
+        assert settings["cache"] is True
+        assert settings["cache_ttl"] == 3600
 
     def test_activity_with_budget(self):
         from kruxiaflow.models import ActivitySettings, BudgetSettings
@@ -272,14 +274,18 @@ class TestActivitySettingsYAML:
         wf = Workflow(name="all_settings", activities=[activity])
         yaml_str = wf.to_yaml()
         data = yaml.safe_load(yaml_str)
+        assert_server_shape(data)
 
         settings = data["activities"][0]["settings"]
         assert settings["timeout_seconds"] == 300
         assert settings["retry"]["max_attempts"] == 3
-        assert settings["cache"]["ttl"] == 3600
+        assert settings["cache"] is True
+        assert settings["cache_ttl"] == 3600
         assert settings["budget"]["limit"] == 0.5
         assert settings["delay"] == "5s"
-        assert settings["streaming"] is True
+        # `streaming` is read on the activity, not under its settings
+        assert "streaming" not in settings
+        assert data["activities"][0]["streaming"] is True
 
 
 class TestCompleteWorkflowYAML:
