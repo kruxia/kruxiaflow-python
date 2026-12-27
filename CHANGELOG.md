@@ -7,8 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A `Workflow` takes settings (#10).** `Workflow(settings=WorkflowSettings(...))`
+  writes the server's workflow-level `settings`: `timeout`, `max_retries`,
+  `budget` and `success` (`SuccessSettings`, with `all_of` and `any_of`, each a
+  list of activities or keys). Nothing is written when none is set. `success`
+  is checked as the server checks it: it names at least one activity, a list
+  that is given is not empty, and every name is an activity of the workflow.
+- **`Activity.failed` is documented as a fallback.** Since server 0.15.0 a
+  workflow fails when its success can no longer be reached, and a dependency
+  on a failure is refused at deployment unless `settings.success` makes the
+  workflow able to carry on. Before this release the SDK had no way to write
+  that setting, so every workflow that used `Activity.failed` was refused by
+  such a server. The docstring, the README and
+  `docs/workflow-definitions.md` now show the two together, and say that
+  nothing runs because a workflow failed.
+
 ### Fixed
 
+- **`iteration_scoped`, `streaming` and `cache` are written where the server
+  reads them (#6).** The first two were written under an activity's
+  `settings`, and `cache` as a map (`enabled`, `ttl`, `key`); a server from
+  0.14.0 refuses all three at deployment, and earlier ones dropped the first
+  two in silence.
+  - `iteration_scoped` and `streaming` are written on the activity, beside
+    `settings`. `Activity` takes them as fields of its own;
+    `ActivitySettings` still accepts them, and giving both with different
+    values is an error.
+  - `cache` is written as `cache: true` (or `false`) with `cache_ttl` in
+    seconds. `ActivitySettings(cache=True)` is accepted, and `CacheSettings`'
+    `ttl` is optional (the server has a default).
+  - **`CacheSettings(key=...)` is refused.** The server works the cache key
+    out from the activity's name and parameters, so a key given here was
+    never used.
+- **`base_seconds` and `max_seconds` of a retry are whole seconds (#7, by
+  @barkya28 in #9).** They were written as floats (`2.0`), which the server
+  refuses; examples 04 and 05 could not be deployed. A value with a fraction
+  is refused by the SDK.
+- **The tests check definitions against the server's shape**
+  (`tests/server_shape.py`, from the server at 0.16.1), for the keys and
+  value types above and for every example in `examples/`.
 - **`Activity.succeeded` compares with `completed` (#11).** It wrote
   `{{ key.status == 'succeeded' }}`, a status the server doesn't have, so the
   condition was false for every activity: a step that depended on it was
@@ -16,6 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now listed in one place, `ActivityStatus`, which `failed` and `succeeded`
   use. `Activity.status_is(status)` writes the condition for any of them and
   refuses a name the server doesn't have.
+
 
 ### Changed
 

@@ -122,7 +122,9 @@ from .models import (
     OutputType,
     RetrySettings,
     ScriptActivity,
+    SuccessSettings,
     Workflow,
+    WorkflowSettings,
     script,
 )
 
@@ -173,9 +175,11 @@ __all__ = [
     "RetrySettings",
     "ScriptActivity",
     "SecretRef",
+    "SuccessSettings",
     "Workflow",
     "WorkflowNotFoundError",
     "WorkflowRef",
+    "WorkflowSettings",
     # Version
     "__version__",
     # Helper functions
