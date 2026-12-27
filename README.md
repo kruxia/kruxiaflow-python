@@ -78,14 +78,16 @@ print(weather_workflow)
 from kruxiaflow import KruxiaFlow
 
 client = KruxiaFlow(api_url="http://localhost:8080")
-client.deploy(weather_workflow)
+deployed = client.deploy(weather_workflow)
+print(f"Deployed: {deployed['name']} {deployed['version']}")
 
 # Start a workflow instance
-instance = client.start_workflow(
-    "weather_report",
-    inputs={"webhook_url": "https://httpbin.org/post"},
-)
+instance = client.start_workflow("weather_report")
 print(f"Started: {instance['workflow_id']}")
+
+# Read its status and, when it has ended, its outputs
+status = client.get_workflow(instance["workflow_id"])["status"]
+outputs = client.get_workflow_output(instance["workflow_id"])
 ```
 
 ### Write Python Activities with ScriptActivity
@@ -407,6 +409,20 @@ uv run ruff format
 # Type check
 uv run ty check
 ```
+
+### Live tests
+
+`uv run pytest` mocks the server. The tests in `tests/live` run the SDK
+against a real one, and are skipped unless `KRUXIAFLOW_LIVE_URL` is set:
+
+```bash
+docker compose -f tests/live/compose.yml up -d
+KRUXIAFLOW_LIVE_URL=http://127.0.0.1:18080 uv run pytest tests/live --no-cov
+docker compose -f tests/live/compose.yml down -v
+```
+
+The compose file pins the server's version; set `KRUXIAFLOW_IMAGE` to try
+another. CI runs these tests on every pull request.
 
 ## Related
 
