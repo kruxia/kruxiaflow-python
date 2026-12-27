@@ -90,6 +90,10 @@ status = client.get_workflow(instance["workflow_id"])["status"]
 outputs = client.get_workflow_output(instance["workflow_id"])
 ```
 
+The client sends the token from `api_token` or `KRUXIAFLOW_TOKEN`. With neither, it
+sends no `Authorization` header, as a server started with
+`kruxiaflow serve --insecure-dev` expects.
+
 ### Write Python Activities with ScriptActivity
 
 Use `ScriptActivity` to write activities as Python functions that run on the py-std worker:
@@ -417,7 +421,9 @@ against a real one, and are skipped unless `KRUXIAFLOW_LIVE_URL` is set:
 
 ```bash
 docker compose -f tests/live/compose.yml up -d
-KRUXIAFLOW_LIVE_URL=http://127.0.0.1:18080 uv run pytest tests/live --no-cov
+KRUXIAFLOW_LIVE_URL=http://127.0.0.1:18080 \
+KRUXIAFLOW_LIVE_DEV_URL=http://127.0.0.1:18081 \
+  uv run pytest tests/live --no-cov
 docker compose -f tests/live/compose.yml down -v
 ```
 

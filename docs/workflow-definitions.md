@@ -520,7 +520,7 @@ from kruxiaflow import KruxiaFlow
 
 client = KruxiaFlow(
     api_url="http://localhost:8080",  # or set KRUXIAFLOW_API_URL
-    api_token="your_token",  # or set KRUXIAFLOW_TOKEN
+    api_token="your_token",  # or set KRUXIAFLOW_TOKEN; omit for --insecure-dev
 )
 
 # Deploy workflow
