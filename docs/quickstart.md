@@ -4,10 +4,8 @@ Get started with the Kruxia Flow Python SDK in minutes.
 
 ## Installation
 
-The Python SDK is not yet published to PyPI. Install directly from GitHub:
-
 ```bash
-pip install git+https://github.com/kruxia/kruxiaflow-python.git
+pip install kruxiaflow        # or: uv add kruxiaflow
 ```
 
 For worker development, no additional installation is required - the worker SDK is included.
@@ -23,8 +21,11 @@ The Python SDK has two distinct contexts:
 │  Describes WHAT to run. Compiles to YAML and deploys to API.    │
 │                                                                 │
 │  from kruxiaflow import Activity, Workflow                      │
-│  activity = Activity(key="process")                             │
-│      .with_worker("my-worker", "analyze")  ← references worker  │
+│  activity = Activity(                                           │
+│      key="process",                                             │
+│      worker="my-worker",       ← references the worker          │
+│      activity_name="analyze",  ← and one of its activities      │
+│  )                                                              │
 └─────────────────────────────────────────────────────────────────┘
                               │
                               │ deploys to
@@ -58,40 +59,42 @@ Workflow definitions describe the structure and flow of activities.
 **File: `my_workflow.py`** (Workflow Definition)
 
 ```python
-from kruxiaflow import Activity, Input, Workflow, KruxiaFlow
+from kruxiaflow import Activity, Input, Workflow
 
-# Define workflow inputs
-webhook_url = Input("webhook_url", type=str, required=True)
+# A workflow input: its value is given when the workflow is started
+webhook_url = Input("webhook_url")
 
 # Step 1: Fetch data from an API
-fetch_data = (
-    Activity(key="fetch_data")
-    .with_worker("std", "http_request")
-    .with_params(
-        method="GET",
-        url="https://api.example.com/data",
-    )
+fetch_data = Activity(
+    key="fetch_data",
+    worker="std",
+    activity_name="http_request",
+    parameters={
+        "method": "GET",
+        "url": "https://api.example.com/data",
+    },
+    outputs=["response"],
 )
 
-# Step 2: Send notification with the fetched data
-# Uses fetch_data["response"] to reference the output
-send_notification = (
-    Activity(key="send_notification")
-    .with_worker("std", "http_request")
-    .with_params(
-        method="POST",
-        url=webhook_url,
-        headers={"Content-Type": "application/json"},
-        body={"data": fetch_data["response.json"]},
-    )
-    .with_dependencies(fetch_data)
+# Step 2: Send a notification with the fetched data
+# fetch_data["response.body"] refers to the first step's output
+send_notification = Activity(
+    key="send_notification",
+    worker="std",
+    activity_name="http_request",
+    parameters={
+        "method": "POST",
+        "url": webhook_url,
+        "headers": {"Content-Type": "application/json"},
+        "body": {"data": fetch_data["response.body"]},
+    },
+    depends_on=["fetch_data"],
 )
 
 # Build the workflow
-workflow = (
-    Workflow(name="my_first_workflow")
-    .with_inputs(webhook_url)
-    .with_activities(fetch_data, send_notification)
+workflow = Workflow(
+    name="my_first_workflow",
+    activities=[fetch_data, send_notification],
 )
 
 # Print the compiled YAML
@@ -111,10 +114,12 @@ This prints the compiled YAML workflow definition.
 **File: `my_workflow.py`** (Workflow Definition)
 
 ```python
+from kruxiaflow import KruxiaFlow
+
 # Deploy to a running Kruxia Flow server
 client = KruxiaFlow(
-    api_url="http://localhost:8080",
-    api_token="${KRUXIAFLOW_TOKEN}",  # Or set KRUXIAFLOW_API_TOKEN env var
+    api_url="http://localhost:8080",  # or set KRUXIAFLOW_API_URL
+    api_token="your_token",  # or set KRUXIAFLOW_TOKEN
 )
 
 # Deploy the workflow definition
@@ -138,14 +143,17 @@ In workflow definitions, activities describe WHAT to run:
 **File: `my_workflow.py`** (Workflow Definition)
 
 ```python
-from kruxiaflow import Activity
+from kruxiaflow import Activity, ActivitySettings, RetrySettings
 
-activity = (
-    Activity(key="unique_key")
-    .with_worker("std", "http_request")  # worker type, activity name
-    .with_params(url="https://api.example.com")
-    .with_timeout(60)  # seconds
-    .with_retry(max_attempts=3)
+activity = Activity(
+    key="unique_key",
+    worker="std",  # the worker that runs it
+    activity_name="http_request",  # which of the worker's activities
+    parameters={"method": "GET", "url": "https://api.example.com"},
+    settings=ActivitySettings(
+        timeout_seconds=60,
+        retry=RetrySettings(max_attempts=3),
+    ),
 )
 ```
 
@@ -156,10 +164,13 @@ Control execution order with dependencies:
 **File: `my_workflow.py`** (Workflow Definition)
 
 ```python
-step2 = (
-    Activity(key="step2")
-    .with_worker("std", "transform")
-    .with_dependencies(step1)  # Waits for step1 to complete
+step1 = Activity(key="step1", worker="std", activity_name="echo")
+
+step2 = Activity(
+    key="step2",
+    worker="std",
+    activity_name="echo",
+    depends_on=["step1"],  # Waits for step1 to complete
 )
 ```
 
@@ -170,35 +181,47 @@ Reference outputs from previous activities:
 **File: `my_workflow.py`** (Workflow Definition)
 
 ```python
+from kruxiaflow import SecretRef
+
 # Access nested JSON paths
-save = (
-    Activity(key="save")
-    .with_worker("std", "postgres_query")
-    .with_params(
-        query="INSERT INTO results (value) VALUES ($1)",
-        params=[fetch["response.json.data.value"]],
-    )
-    .with_dependencies(fetch)
+save = Activity(
+    key="save",
+    worker="std",
+    activity_name="postgres_query",
+    parameters={
+        "db_url": SecretRef("db_url"),
+        "query": "INSERT INTO results (value) VALUES ($1)",
+        "params": [fetch_data["response.body.data.value"]],
+    },
+    depends_on=["fetch_data"],
 )
 ```
 
 ### Expressions (Workflow Definition)
 
-Use expressions for dynamic values:
+Use expressions for values that are known only when the workflow runs:
 
 **File: `my_workflow.py`** (Workflow Definition)
 
 ```python
-from kruxiaflow import Input, SecretRef, EnvRef
+from kruxiaflow import Input, SecretRef
 
-# Workflow inputs
-user_id = Input("user_id", type=str, required=True)
+# A workflow input, given when the workflow is started
+user_id = Input("user_id")
 
-# Secrets (loaded from Kruxia Flow secrets store)
+# A secret, loaded from the Kruxia Flow secrets store
 api_key = SecretRef("OPENAI_API_KEY")
 
-# Environment variables
-db_url = EnvRef("DATABASE_URL")
+lookup = Activity(
+    key="lookup",
+    worker="std",
+    activity_name="http_request",
+    parameters={
+        "method": "GET",
+        "url": f"https://api.example.com/users/{user_id}",
+        "headers": {"Authorization": f"Bearer {api_key}"},
+    },
+)
 ```
 
 ## Next Steps

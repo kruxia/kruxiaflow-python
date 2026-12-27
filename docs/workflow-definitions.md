@@ -1,6 +1,6 @@
 # Workflow Definitions Guide
 
-Build type-safe, fluent workflow definitions with the Python SDK.
+Build type-checked workflow definitions with the Python SDK.
 
 ## Overview
 
@@ -26,89 +26,145 @@ Activities are the units of work in a workflow. In workflow definitions, you spe
 ```python
 from kruxiaflow import Activity
 
-fetch = (
-    Activity(key="fetch_data")
-    .with_worker("std", "http_request")
-    .with_params(
-        method="GET",
-        url="https://api.example.com/data",
-    )
+fetch = Activity(
+    key="fetch_data",
+    worker="std",
+    activity_name="http_request",
+    parameters={
+        "method": "GET",
+        "url": "https://api.example.com/data",
+    },
+    outputs=["response"],
 )
 ```
 
-### Fluent Configuration Methods
+An activity is constructed with keyword arguments. It is a Pydantic model: a
+required argument that is missing, or a value of the wrong type, is an error
+where the activity is made. An argument name it doesn't know is ignored, so
+check the spelling.
 
-All methods return `self` for chaining:
-
-```python
-activity = (
-    Activity(key="process")
-    .with_worker("std", "transform")
-    .with_params(data="${INPUT.data}")
-    .with_timeout(300)                    # 5 minute timeout
-    .with_retry(max_attempts=3, backoff="exponential")
-    .with_cache(ttl=3600)                 # Cache for 1 hour
-    .with_budget(limit_usd=1.00, action="fail")
-    .with_dependencies(fetch)
-)
-```
+| Argument           | What it is                                                                  |
+|--------------------|-----------------------------------------------------------------------------|
+| `key`              | The activity's name in the workflow; other activities refer to it by this   |
+| `worker`           | The worker that runs it (default `"std"`)                                   |
+| `activity_name`    | Which of the worker's activities to run                                     |
+| `parameters`       | The activity's parameters, a dict; values may be expressions                |
+| `settings`         | Timeout, retry, cache, budget and scheduling (see below)                    |
+| `depends_on`       | The activities that must finish first: keys, or `Dependency.on(...)`        |
+| `outputs`          | The names of the outputs the activity produces                              |
+| `streaming`        | Stream the activity's output as it is produced                              |
+| `iteration_scoped` | Keep the activity's outputs per loop iteration                              |
 
 ### Activity Settings
 
-| Method | Description |
-|--------|-------------|
-| `.with_worker(worker, activity_name)` | Set the worker and activity type |
-| `.with_params(**kwargs)` | Set activity parameters |
-| `.with_timeout(seconds)` | Set execution timeout |
-| `.with_retry(max_attempts, backoff)` | Configure retry policy |
-| `.with_cache(ttl, key)` | Enable result caching |
-| `.with_budget(limit_usd, action)` | Set cost budget |
-| `.with_dependencies(*activities)` | Set activity dependencies |
+```python
+from kruxiaflow import (
+    ActivitySettings,
+    BudgetSettings,
+    CacheSettings,
+    RetrySettings,
+)
+
+summarize = Activity(
+    key="summarize",
+    worker="std",
+    activity_name="llm_prompt",
+    parameters={
+        "model": "anthropic/claude-haiku-4-5-20251001",
+        "prompt": f"Summarize: {fetch['response.body']}",
+        "max_tokens": 500,
+    },
+    outputs=["result"],
+    settings=ActivitySettings(
+        timeout_seconds=300,  # 5 minute timeout
+        retry=RetrySettings(max_attempts=3, base_seconds=2, max_seconds=60),
+        cache=CacheSettings(ttl=3600),  # Cache for 1 hour
+        budget=BudgetSettings(limit=1.00),  # Dollars; aborts when exceeded
+    ),
+    depends_on=["fetch_data"],
+)
+```
+
+`settings` also takes a dict of the same shape:
+`settings={"timeout_seconds": 300, "retry": {"max_attempts": 3}}`.
+
+| Setting           | What it does                                                                                   |
+|-------------------|------------------------------------------------------------------------------------------------|
+| `timeout_seconds` | The activity's time limit, in seconds                                                          |
+| `retry`           | `RetrySettings`: `max_attempts`, `strategy`, `base_seconds`, `factor`, `max_seconds`           |
+| `cache`           | `CacheSettings(ttl=seconds)`, or `True` for the server's default TTL                           |
+| `budget`          | `BudgetSettings`: `limit` in dollars, `action` (`abort` or `continue`)                         |
+| `delay`           | Wait this long before the activity runs (for example `"30s"`)                                  |
+| `scheduled_for`   | Run the activity at this time                                                                  |
+
+Retry delays (`base_seconds`, `max_seconds`) and the cache TTL are whole
+seconds. The server works out the cache key from the activity's name and its
+parameters; it cannot be set.
 
 ## Dependencies
 
 ### Simple Dependencies
 
 ```python
-step1 = Activity(key="step1").with_worker("std", "http_request")
-step2 = Activity(key="step2").with_worker("std", "transform")
-step3 = Activity(key="step3").with_worker("std", "http_request")
+step1 = Activity(key="step1", worker="std", activity_name="echo")
 
 # step2 waits for step1
-step2 = step2.with_dependencies(step1)
+step2 = Activity(key="step2", worker="std", activity_name="echo", depends_on=["step1"])
 
 # step3 waits for both step1 and step2 (fan-in)
-step3 = step3.with_dependencies(step1, step2)
+step3 = Activity(
+    key="step3",
+    worker="std",
+    activity_name="echo",
+    depends_on=["step1", "step2"],
+)
 ```
 
 ### Conditional Dependencies
 
-Execute activities based on conditions:
+Execute activities based on conditions. `Dependency.on` takes the activity
+depended on and the conditions that must all hold; when they don't, the
+dependent activity is skipped.
 
 ```python
 from kruxiaflow import Dependency
 
+classify = Activity(
+    key="classify",
+    worker="std",
+    activity_name="echo",
+    parameters={"confidence": 0.93, "category": "urgent"},
+    outputs=["echo"],
+)
+
 # Only run if confidence > 0.8
-notify = (
-    Activity(key="notify")
-    .with_worker("std", "http_request")
-    .with_dependencies(
-        Dependency.on(analyze, analyze["confidence"] > 0.8)
-    )
+notify = Activity(
+    key="notify",
+    worker="std",
+    activity_name="http_request",
+    parameters={"method": "POST", "url": "https://example.com/hook"},
+    depends_on=[Dependency.on(classify, classify["echo.confidence"] > 0.8)],
 )
 
 # Combine conditions with & (AND) and | (OR)
-save = (
-    Activity(key="save")
-    .with_worker("std", "postgres_query")
-    .with_dependencies(
+escalate = Activity(
+    key="escalate",
+    worker="std",
+    activity_name="http_request",
+    parameters={"method": "POST", "url": "https://example.com/escalate"},
+    depends_on=[
         Dependency.on(
-            analyze,
-            (analyze["confidence"] > 0.8) & (analyze["status"] == "success")
+            classify,
+            (classify["echo.confidence"] > 0.8)
+            & (classify["echo.category"] == "urgent"),
         )
-    )
+    ],
 )
 ```
+
+`Activity.succeeded` and `Activity.failed` are conditions on how an activity
+ended, and `Activity.status_is(...)` is the condition for any of the server's
+statuses (`ActivityStatus`).
 
 ### Fallbacks: When an Activity Fails
 
@@ -161,48 +217,65 @@ workflow = Workflow(
 
 ## Expressions
 
+An expression stands for a value that is known only when the workflow runs.
+It is written into the definition as a template (`{{ ... }}`) that the server
+resolves. Use one as a parameter's whole value, where it keeps its type (a
+number stays a number), or inside an f-string, where it becomes text.
+
 ### Input References
 
 ```python
 from kruxiaflow import Input
 
-# Define typed inputs
-user_id = Input("user_id", type=str, required=True)
-count = Input("count", type=int, default=10)
-options = Input("options", type=dict, required=False)
+# References to the workflow's inputs
+user_id = Input("user_id")
+count = Input("count")
 
 # Use in activity parameters
-activity = (
-    Activity(key="fetch")
-    .with_worker("std", "http_request")
-    .with_params(
-        url=f"https://api.example.com/users/{user_id}",
-        limit=count,
-    )
+fetch_user = Activity(
+    key="fetch_user",
+    worker="std",
+    activity_name="http_request",
+    parameters={
+        "method": "GET",
+        "url": f"https://api.example.com/users/{user_id}",
+        "query": {"limit": count},
+    },
+    outputs=["response"],
 )
 ```
 
+The inputs' values are given when the workflow is started
+(`client.start_workflow(name, inputs={...})`). The definition carries only the
+references: `Input`'s `type`, `required` and `default` arguments describe the
+input in your code and are not sent to the server, so an input that is not
+given resolves to nothing, not to `default`.
+
 ### Output References
 
-Access outputs from previous activities:
+Access outputs from previous activities with `activity["output.path"]`:
 
 ```python
-fetch = Activity(key="fetch").with_worker("std", "http_request")
-
-# Simple output access
-process = (
-    Activity(key="process")
-    .with_params(data=fetch["response"])
+# The whole output
+process = Activity(
+    key="process",
+    worker="std",
+    activity_name="echo",
+    parameters={"data": fetch_user["response"]},
+    depends_on=["fetch_user"],
 )
 
 # Nested path access
-save = (
-    Activity(key="save")
-    .with_params(
-        user_name=fetch["response.json.user.name"],
-        items=fetch["response.json.data.items"],
-        first_item=fetch["response.json.data.items[0]"],
-    )
+save_user = Activity(
+    key="save_user",
+    worker="std",
+    activity_name="echo",
+    parameters={
+        "user_name": fetch_user["response.body.user.name"],
+        "items": fetch_user["response.body.data.items"],
+        "first_item": fetch_user["response.body.data.items[0]"],
+    },
+    depends_on=["fetch_user"],
 )
 ```
 
@@ -211,11 +284,11 @@ save = (
 Output references support comparison operators:
 
 ```python
-# Returns Comparison expressions
-condition1 = analyze["confidence"] > 0.8
-condition2 = analyze["status"] == "success"
-condition3 = analyze["error"] != None
-condition4 = analyze["count"] >= 10
+# Each is a condition for Dependency.on
+condition1 = classify["echo.confidence"] > 0.8
+condition2 = classify["echo.category"] == "urgent"
+condition3 = classify["echo.error"] != None
+condition4 = classify["echo.count"] >= 10
 
 # Combine with logical operators
 combined = (condition1 & condition2) | condition3
@@ -228,31 +301,17 @@ negated = ~condition1  # NOT
 from kruxiaflow import SecretRef
 
 api_key = SecretRef("OPENAI_API_KEY")
-db_password = SecretRef("DATABASE_PASSWORD")
+db_url = SecretRef("db_url")
 
-activity = (
-    Activity(key="call_api")
-    .with_params(
-        api_key=api_key,
-        auth_header=f"Bearer {api_key}",
-    )
-)
-```
-
-### Environment Variables
-
-```python
-from kruxiaflow import EnvRef
-
-db_url = EnvRef("DATABASE_URL")
-api_base = EnvRef("API_BASE_URL")
-
-activity = (
-    Activity(key="connect")
-    .with_params(
-        connection_string=db_url,
-        url=f"{api_base}/endpoint",
-    )
+call_api = Activity(
+    key="call_api",
+    worker="std",
+    activity_name="http_request",
+    parameters={
+        "method": "GET",
+        "url": "https://api.example.com/models",
+        "headers": {"Authorization": f"Bearer {api_key}"},
+    },
 )
 ```
 
@@ -261,29 +320,33 @@ activity = (
 ```python
 from kruxiaflow import workflow
 
-activity = (
-    Activity(key="log")
-    .with_params(
-        workflow_id=workflow.id,
-        workflow_name=workflow.name,
-    )
+log = Activity(
+    key="log",
+    worker="std",
+    activity_name="echo",
+    parameters={
+        "workflow_id": workflow.id,
+        "workflow_status": workflow.status,
+    },
 )
 ```
+
+`workflow.id` and `workflow.status` are what the server provides.
 
 ### Helper Functions
 
 ```python
 from kruxiaflow import and_, or_, not_, is_null, is_not_null, contains, in_
 
-# Null checks
-is_null(activity["optional_field"])
-is_not_null(activity["required_field"])
+# Null checks: null, or not there at all
+is_null(classify["echo.optional_field"])
+is_not_null(classify["echo.required_field"])
 
-# Contains (substring)
-contains(activity["text"], "error")
+# Contains (a substring, or an item of a list)
+contains(classify["echo.text"], "error")
 
 # In (list membership)
-in_(activity["status"], ["success", "completed"])
+in_(classify["echo.category"], ["urgent", "high"])
 
 # Combine expressions
 and_(condition1, condition2, condition3)
@@ -296,29 +359,28 @@ not_(condition1)
 ### Basic Workflow
 
 ```python
-from kruxiaflow import Workflow, Input
+from kruxiaflow import Workflow
 
-user_id = Input("user_id", type=str, required=True)
-
-workflow = (
-    Workflow(name="my_workflow")
-    .with_version("1.0.0")
-    .with_namespace("production")
-    .with_inputs(user_id)
-    .with_activities(fetch, process, save)
+my_workflow = Workflow(
+    name="my_workflow",
+    activities=[fetch, summarize],
 )
+
+# Compile to YAML
+print(my_workflow.to_yaml())
 ```
 
-### Workflow Methods
+| `Workflow`       | What it is                                                          |
+|------------------|---------------------------------------------------------------------|
+| `name`           | The definition's name; workflows are started by it                  |
+| `activities`     | The workflow's activities                                           |
+| `settings`       | Workflow-level settings (see below)                                 |
+| `.to_yaml()`     | Compile to a YAML string; `print(workflow)` prints the same         |
+| `.to_dict()`     | Convert to a dictionary                                             |
 
-| Method | Description |
-|--------|-------------|
-| `.with_version(version)` | Set semantic version |
-| `.with_namespace(namespace)` | Set namespace |
-| `.with_inputs(*inputs)` | Add input definitions |
-| `.with_activities(*activities)` | Add activities |
-| `.to_yaml()` | Compile to YAML string |
-| `.to_dict()` | Convert to dictionary |
+The server gives each deployed definition its version. A definition has no
+namespace, and its inputs are not declared in it: see
+[Input References](#input-references).
 
 ### Workflow Settings
 
@@ -328,14 +390,14 @@ when none is set.
 ```python
 from kruxiaflow import BudgetSettings, SuccessSettings, Workflow, WorkflowSettings
 
-workflow = Workflow(
+configured = Workflow(
     name="my_workflow",
-    activities=[fetch, process, save],
+    activities=[fetch, summarize],
     settings=WorkflowSettings(
         timeout=600,
         max_retries=2,
         budget=BudgetSettings(limit=2.00),
-        success=SuccessSettings(all_of=[save]),
+        success=SuccessSettings(all_of=[summarize]),
     ),
 )
 ```
@@ -366,26 +428,35 @@ queries = ["AI workflows", "ML pipelines", "LLM orchestration"]
 
 # Generate parallel search activities
 searches = [
-    Activity(key=f"search_{i}")
-    .with_worker("std", "http_request")
-    .with_params(url=f"https://api.search.com/q={query}")
+    Activity(
+        key=f"search_{i}",
+        worker="std",
+        activity_name="http_request",
+        parameters={
+            "method": "GET",
+            "url": "https://api.search.example.com/search",
+            "query": {"q": query},
+        },
+        outputs=["response"],
+    )
     for i, query in enumerate(queries)
 ]
 
 # Fan-in: aggregate depends on all searches
-aggregate = (
-    Activity(key="aggregate")
-    .with_worker("py-std", "script")
-    .with_params(
-        inputs={"results": [s["response"] for s in searches]},
-        script="OUTPUT = {'combined': INPUT['results']}",
-    )
-    .with_dependencies(*searches)
+aggregate = Activity(
+    key="aggregate",
+    worker="py-std",
+    activity_name="script",
+    parameters={
+        "inputs": {"results": [s["response.body"] for s in searches]},
+        "script": "OUTPUT = {'combined': INPUT['results']}",
+    },
+    depends_on=[s.key for s in searches],
 )
 
-workflow = (
-    Workflow(name="parallel_search")
-    .with_activities(*searches, aggregate)
+parallel_search = Workflow(
+    name="parallel_search",
+    activities=[*searches, aggregate],
 )
 ```
 
@@ -414,8 +485,10 @@ def create_llm_with_fallback(name: str, prompt: str, budget: float) -> list[Acti
     return [primary, fallback]
 
 # Use the reusable component
-activities = create_llm_with_fallback("summarize", "Summarize: ${INPUT.text}", 1.00)
-workflow = Workflow(
+activities = create_llm_with_fallback(
+    "summarize", f"Summarize: {Input('text')}", 1.00
+)
+summarization = Workflow(
     name="summarization",
     activities=activities,
     # The fallback needs this: either model's summary is a success
@@ -431,12 +504,12 @@ workflow = Workflow(
 from kruxiaflow import KruxiaFlow
 
 client = KruxiaFlow(
-    api_url="http://localhost:8080",
-    api_token="your_token",  # Or set KRUXIAFLOW_API_TOKEN env var
+    api_url="http://localhost:8080",  # or set KRUXIAFLOW_API_URL
+    api_token="your_token",  # or set KRUXIAFLOW_TOKEN
 )
 
 # Deploy workflow
-result = client.deploy(workflow)
+result = client.deploy(my_workflow)
 
 # Start workflow instance
 instance = client.start_workflow("my_workflow", inputs={"user_id": "123"})
@@ -472,76 +545,99 @@ client reports as `WorkflowNotFoundError`.
 ```python
 from kruxiaflow import AsyncKruxiaFlow
 
-async with AsyncKruxiaFlow(api_url="http://localhost:8080") as client:
-    result = await client.deploy(workflow)
-    instance = await client.start_workflow("my_workflow", inputs={"user_id": "123"})
+async with AsyncKruxiaFlow(api_url="http://localhost:8080", api_token="your_token") as client:
+    result = await client.deploy(my_workflow)
+    status = await client.get_workflow("a-workflow-id")
 ```
 
 ## Complete Example
 
 ```python
 from kruxiaflow import (
-    Activity, Workflow, Input, Dependency, KruxiaFlow, workflow
+    Activity,
+    ActivitySettings,
+    BudgetSettings,
+    CacheSettings,
+    Dependency,
+    Input,
+    KruxiaFlow,
+    RetrySettings,
+    SecretRef,
+    Workflow,
+    workflow,
 )
 
-# Define inputs
-document_url = Input("document_url", type=str, required=True)
-notify_email = Input("notify_email", type=str, required=True)
+# Workflow inputs
+document_url = Input("document_url")
+notify_email = Input("notify_email")
+
+# Secrets
+db_url = SecretRef("db_url")
+smtp_url = SecretRef("smtp_url")
 
 # Fetch document
-fetch = (
-    Activity(key="fetch_document")
-    .with_worker("std", "http_request")
-    .with_params(method="GET", url=document_url)
-    .with_timeout(30)
-    .with_retry(max_attempts=3)
+fetch = Activity(
+    key="fetch_document",
+    worker="std",
+    activity_name="http_request",
+    parameters={"method": "GET", "url": document_url},
+    outputs=["response"],
+    settings=ActivitySettings(
+        timeout_seconds=30,
+        retry=RetrySettings(max_attempts=3),
+    ),
 )
 
-# Analyze with LLM
-analyze = (
-    Activity(key="analyze")
-    .with_worker("std", "llm_prompt")
-    .with_params(
-        provider="anthropic",
-        model="claude-3-haiku-20240307",
-        prompt=f"Analyze this document:\n\n{fetch['response.text']}",
-    )
-    .with_dependencies(fetch)
-    .with_budget(limit_usd=0.50)
-    .with_cache(ttl=3600)
+# Analyze with LLM, only if the document was fetched
+analyze = Activity(
+    key="analyze",
+    worker="std",
+    activity_name="llm_prompt",
+    parameters={
+        "model": "anthropic/claude-haiku-4-5-20251001",
+        "prompt": f"Summarize this document:\n\n{fetch['response.body']}",
+        "max_tokens": 1000,
+    },
+    outputs=["result"],
+    settings=ActivitySettings(
+        budget=BudgetSettings(limit=0.50),
+        cache=CacheSettings(ttl=3600),
+    ),
+    depends_on=[Dependency.on(fetch, fetch["response.status"] == 200)],
 )
 
-# Save results (only if confidence > 0.7)
-save = (
-    Activity(key="save_results")
-    .with_worker("std", "postgres_query")
-    .with_params(
-        query="INSERT INTO analyses (doc_url, summary, confidence) VALUES ($1, $2, $3)",
-        params=[document_url, analyze["summary"], analyze["confidence"]],
-    )
-    .with_dependencies(
-        Dependency.on(analyze, analyze["confidence"] > 0.7)
-    )
+# Save results
+save = Activity(
+    key="save_results",
+    worker="std",
+    activity_name="postgres_query",
+    parameters={
+        "db_url": db_url,
+        "query": "INSERT INTO analyses (doc_url, summary, workflow_id) VALUES ($1, $2, $3)",
+        "params": [document_url, analyze["result.content"], workflow.id],
+    },
+    depends_on=["analyze"],
 )
 
 # Send notification
-notify = (
-    Activity(key="notify")
-    .with_worker("std", "email_send")
-    .with_params(
-        to=notify_email,
-        subject=f"Analysis Complete: {workflow.name}",
-        body=f"Document analyzed. Summary: {analyze['summary']}",
-    )
-    .with_dependencies(save)
+notify = Activity(
+    key="notify",
+    worker="std",
+    activity_name="email_send",
+    parameters={
+        "smtp_url": smtp_url,
+        "from": "analysis@example.com",
+        "to": [notify_email],
+        "subject": "Analysis complete",
+        "text_body": f"Document analyzed. Summary: {analyze['result.content']}",
+    },
+    depends_on=["save_results"],
 )
 
 # Build workflow
-wf = (
-    Workflow(name="document_analysis")
-    .with_version("1.0.0")
-    .with_inputs(document_url, notify_email)
-    .with_activities(fetch, analyze, save, notify)
+wf = Workflow(
+    name="document_analysis",
+    activities=[fetch, analyze, save, notify],
 )
 
 # Deploy

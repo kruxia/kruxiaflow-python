@@ -1,59 +1,57 @@
 """Kruxia Flow Python SDK.
 
-A fluent Python API for building and deploying workflows to Kruxia Flow.
+A Python API for building and deploying workflows to Kruxia Flow.
 
 Example:
     from kruxiaflow import (
-        KruxiaFlow, Workflow, Activity, Input, Dependency, workflow
+        Activity, ActivitySettings, CacheSettings, Dependency, Input,
+        KruxiaFlow, SecretRef, Workflow, workflow,
     )
 
-    # Define inputs
-    user_text = Input("text", type=str, required=True)
+    # A workflow input, given when the workflow is started
+    user_text = Input("text")
 
-    # Build activity definitions with fluent API
-    analyze = (
-        Activity(key="analyze_sentiment")
-        .with_worker("std", "llm_prompt")
-        .with_params(
-            provider="anthropic",
-            model="claude-3-haiku-20240307",
-            prompt=f"Analyze sentiment: {user_text}",
-        )
-        .with_cache(ttl=3600)
+    analyze = Activity(
+        key="analyze_sentiment",
+        worker="std",
+        activity_name="llm_prompt",
+        parameters={
+            "model": "anthropic/claude-haiku-4-5-20251001",
+            "prompt": f"Analyze sentiment: {user_text}",
+            "max_tokens": 200,
+        },
+        outputs=["result"],
+        settings=ActivitySettings(cache=CacheSettings(ttl=3600)),
     )
 
-    # Use expression conditions for dependencies
-    save = (
-        Activity(key="save_results")
-        .with_worker("std", "postgres_query")
-        .with_params(
-            query="INSERT INTO results VALUES ($1, $2)",
-            params=[user_text, analyze["sentiment"]],
-        )
-        .with_dependencies(
-            Dependency.on(analyze,
-                (analyze["confidence"] > 0.8) & (analyze["status"] == "success")
-            )
-        )
+    # A condition on an output: save only a reply that has something in it
+    save = Activity(
+        key="save_results",
+        worker="std",
+        activity_name="postgres_query",
+        parameters={
+            "db_url": SecretRef("db_url"),
+            "query": "INSERT INTO results VALUES ($1, $2)",
+            "params": [user_text, analyze["result.content"]],
+        },
+        depends_on=[
+            Dependency.on(analyze, analyze["result.usage.total_tokens"] > 0)
+        ],
     )
 
-    notify = (
-        Activity(key="notify")
-        .with_worker("std", "http_request")
-        .with_params(
-            method="POST",
-            body={"workflow_id": workflow.id, "result": analyze["sentiment"]},
-        )
-        .with_dependencies(save)
+    notify = Activity(
+        key="notify",
+        worker="std",
+        activity_name="http_request",
+        parameters={
+            "method": "POST",
+            "url": "https://example.com/hook",
+            "body": {"workflow_id": workflow.id, "result": analyze["result.content"]},
+        },
+        depends_on=["save_results"],
     )
 
-    # Build workflow
-    wf = (
-        Workflow(name="sentiment_analysis")
-        .with_version("1.0.0")
-        .with_inputs(user_text)
-        .with_activities(analyze, save, notify)
-    )
+    wf = Workflow(name="sentiment_analysis", activities=[analyze, save, notify])
 
     # Deploy to server
     client = KruxiaFlow(api_url="http://localhost:8080")

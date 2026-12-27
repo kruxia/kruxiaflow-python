@@ -373,13 +373,16 @@ class Dependency(BaseModel):
 
     Example:
         # Simple dependency (just use the activity key string)
-        activity_def.with_dependencies("other_activity")
+        Activity(key="next", activity_name="echo", depends_on=["other_activity"])
 
         # Dependency with condition
         Dependency(
             activity_key="other_activity",
-            conditions=["{{ other_activity.success }} == true"]
+            conditions=["{{ other_activity.echo.ok == true }}"],
         )
+
+        # The same, from the activity and an expression
+        Dependency.on(other_activity, other_activity["echo.ok"] == True)
     """
 
     model_config = ConfigDict(validate_assignment=True)
