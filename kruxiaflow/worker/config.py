@@ -5,7 +5,7 @@ Mirrors Rust WorkerConfig struct for interface compatibility.
 
 from uuid import uuid4
 
-from pydantic import AliasChoices, Field, HttpUrl
+from pydantic import AliasChoices, Field, HttpUrl, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from ..types import WorkerSlug
@@ -27,8 +27,15 @@ class WorkerConfig(BaseSettings):
 
     Required environment variables:
         KRUXIAFLOW_API_URL: API server base URL (e.g., "http://localhost:8080")
+
+    Credentials, both or neither:
         KRUXIAFLOW_CLIENT_ID: OAuth client ID
         KRUXIAFLOW_CLIENT_SECRET: OAuth client secret
+
+        A server that requires authentication needs both. With neither, the
+        worker asks for no token and sends no Authorization header, as a
+        server started with `kruxiaflow serve --insecure-dev` expects. One
+        without the other is an error.
 
     Optional environment variables:
         KRUXIAFLOW_WORKER_ID: Worker unique identifier (default: auto-generated)
@@ -102,6 +109,32 @@ class WorkerConfig(BaseSettings):
         ),
     )
 
-    # OAuth credentials - required, non-empty
-    client_id: str = Field(min_length=1)
-    client_secret: str = Field(min_length=1)
+    # OAuth credentials: both, or neither (for an --insecure-dev server)
+    client_id: str | None = None
+    client_secret: str | None = None
+
+    @field_validator("client_id", "client_secret", mode="before")
+    @classmethod
+    def _empty_is_not_set(cls, value: object) -> object:
+        """An empty value is a variable that was not set (`VAR=` in a shell)."""
+        return None if value == "" else value
+
+    @model_validator(mode="after")
+    def _credentials_are_both_or_neither(self) -> "WorkerConfig":
+        if (self.client_id is None) != (self.client_secret is None):
+            missing, given = (
+                ("KRUXIAFLOW_CLIENT_SECRET", "KRUXIAFLOW_CLIENT_ID")
+                if self.client_secret is None
+                else ("KRUXIAFLOW_CLIENT_ID", "KRUXIAFLOW_CLIENT_SECRET")
+            )
+            raise ValueError(
+                f"{given} is set and {missing} is not. Set both, for a server "
+                "that requires authentication, or neither, for a server "
+                "started with `kruxiaflow serve --insecure-dev`."
+            )
+        return self
+
+    @property
+    def has_credentials(self) -> bool:
+        """Whether the worker authenticates: False sends no Authorization header."""
+        return self.client_id is not None

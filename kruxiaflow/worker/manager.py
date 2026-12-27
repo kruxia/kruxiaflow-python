@@ -45,6 +45,13 @@ class WorkerManager:
             extra={"worker_id": self._config.worker_id},
         )
 
+        if not self._config.has_credentials:
+            logger.info(
+                "No client credentials are set: the worker sends no "
+                "Authorization header, as a server started with "
+                "`kruxiaflow serve --insecure-dev` expects"
+            )
+
         # Create API client
         self._client = WorkerApiClient(
             api_url=str(self._config.api_url),
