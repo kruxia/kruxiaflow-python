@@ -113,6 +113,7 @@ from .models import (
     Activity,
     ActivityOutputDefinition,
     ActivitySettings,
+    ActivityStatus,
     BackoffStrategy,
     BudgetAction,
     BudgetSettings,
@@ -137,6 +138,7 @@ __all__ = [
     "Activity",
     "ActivityOutputDefinition",
     "ActivitySettings",
+    "ActivityStatus",
     # Expression types
     "And",
     # Client
