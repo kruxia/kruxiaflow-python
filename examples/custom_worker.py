@@ -10,9 +10,6 @@ Usage:
     export KRUXIAFLOW_CLIENT_ID=my-worker
     export KRUXIAFLOW_CLIENT_SECRET=your_secret
     python examples/custom_worker.py
-
-For a server started with `kruxiaflow serve --insecure-dev`, set neither
-KRUXIAFLOW_CLIENT_ID nor KRUXIAFLOW_CLIENT_SECRET.
 """
 
 import asyncio

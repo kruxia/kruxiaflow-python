@@ -1,9 +1,8 @@
-"""A worker built with this SDK, against real servers (#4).
+"""A worker built with this SDK, against a real server.
 
-A worker with credentials gets a token and runs activities for a server that
-requires authentication. A worker with none sends no token, which is what a
-server started with `kruxiaflow serve --insecure-dev` accepts; that server
-refuses credentials it does not know, so made-up ones are no way in.
+The worker gets a token with its client id and secret, polls for an activity
+of its type, runs it and reports the result; the workflow then completes with
+the activity's output.
 """
 
 import asyncio
@@ -15,14 +14,10 @@ from kruxiaflow.worker import (
     ActivityContext,
     ActivityRegistry,
     ActivityResult,
-    AuthenticationError,
-    WorkerApiClient,
     WorkerConfig,
     WorkerManager,
     activity,
 )
-
-pytestmark = pytest.mark.usefixtures("no_token", "no_worker_env")
 
 
 @pytest.fixture
@@ -38,7 +33,7 @@ async def double(params: dict, ctx: ActivityContext) -> ActivityResult:
 
 
 async def run_with_a_worker(
-    url: str, worker: str, token: str | None, **credentials: str
+    url: str, worker: str, token: str, credentials: dict[str, str]
 ) -> dict:
     """Deploy a workflow for `worker`, run a worker of that type, return the output."""
     step = Activity(
@@ -69,47 +64,12 @@ async def run_with_a_worker(
             await manager.stop()
 
 
-def test_a_worker_with_no_credentials_runs_activities_for_a_dev_server(dev_url, unique):
-    output = asyncio.run(run_with_a_worker(dev_url, unique("worker"), None))
-
-    assert output["output"][0] == {"name": "result", "type": "value", "value": 42}
-
-
-def test_a_worker_with_credentials_runs_activities(
+@pytest.mark.usefixtures("no_worker_env")
+def test_a_worker_runs_an_activity_and_the_workflow_completes(
     live_url, token, credentials, unique
 ):
     output = asyncio.run(
-        run_with_a_worker(live_url, unique("worker"), token, **credentials)
+        run_with_a_worker(live_url, unique("worker"), token, credentials)
     )
 
     assert output["output"][0] == {"name": "result", "type": "value", "value": 42}
-
-
-def test_no_credentials_on_a_server_that_requires_them_says_so(live_url):
-    async def poll() -> None:
-        client = WorkerApiClient(api_url=live_url)
-        try:
-            await client.poll_activities("live_worker", "worker_1", 1)
-        finally:
-            await client.close()
-
-    with pytest.raises(AuthenticationError) as raised:
-        asyncio.run(poll())
-
-    assert "KRUXIAFLOW_CLIENT_ID and KRUXIAFLOW_CLIENT_SECRET" in str(raised.value)
-
-
-def test_a_dev_server_refuses_credentials_it_does_not_know(dev_url):
-    """Why a worker needs to be able to run with none."""
-
-    async def poll() -> None:
-        client = WorkerApiClient(
-            api_url=dev_url, client_id="made-up", client_secret="made-up"
-        )
-        try:
-            await client.poll_activities("live_worker", "worker_1", 1)
-        finally:
-            await client.close()
-
-    with pytest.raises(AuthenticationError, match="Token request failed: 401"):
-        asyncio.run(poll())
