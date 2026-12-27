@@ -10,6 +10,7 @@ not read them (#6), a status and a condition syntax it does not have (#11,
 import asyncio
 import importlib.util
 from pathlib import Path
+from typing import ClassVar
 
 import httpx
 import pytest
@@ -375,7 +376,7 @@ class TestDefinitions:
 class TestInputDefaults:
     """A default is applied by the server when the input is not given (#20)."""
 
-    DEFAULTS = {
+    DEFAULTS: ClassVar[dict] = {
         "count": 10,
         "ratio": 0.5,
         "name": "it's \\ anon",
