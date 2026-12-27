@@ -7,6 +7,7 @@ to execute Python activities.
 
 Usage:
     export KRUXIAFLOW_API_URL=http://localhost:8080
+    export KRUXIAFLOW_CLIENT_ID=my-worker
     export KRUXIAFLOW_CLIENT_SECRET=your_secret
     python examples/custom_worker.py
 """

@@ -55,6 +55,7 @@ Run with:
 
 ```bash
 export KRUXIAFLOW_API_URL=http://localhost:8080
+export KRUXIAFLOW_CLIENT_ID=my-worker
 export KRUXIAFLOW_CLIENT_SECRET=your_secret
 export KRUXIAFLOW_WORKER=my-python-worker
 python my_worker.py
