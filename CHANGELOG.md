@@ -89,6 +89,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server's shape, and no doc or docstring may call a `.with_*()` method that
   no SDK class has.
 
+- **`deploy()` and `start_workflow()` call the server's routes (#16).** They
+  called routes the server never had, so neither worked: `deploy` posted the
+  definition to the route that starts a workflow (422), and `start_workflow`
+  posted to `/api/v1/workflows/start` (405).
+  - `deploy` sends the definition as YAML to `/api/v1/workflow_definitions`
+    and returns the server's `name`, `version` and `created_at`. A refused
+    definition raises `DeploymentError` with the server's reasons in words.
+  - `start_workflow` sends `definition_name` and `input` to
+    `/api/v1/workflows` and returns `workflow_id`, `definition_name`,
+    `definition_version`, `status` and `created_at`. Its arguments are
+    unchanged, and it takes a new `unique_key`: a second start with the same
+    key raises `DuplicateWorkflowError`.
+  - `AsyncKruxiaFlow` has `start_workflow`, `get_workflow_output` and
+    `get_activity_output` (by @deangoodmanson in #1), with the same routes.
+- **Live tests** (`tests/live`, a `live` job in CI): the SDK against a real
+  Kruxia Flow server, pinned to 0.16.1. They cover the client's calls, the
+  settings and conditions the SDK writes, and deploying every example.
+
 ### Changed
 
 - Package version is now derived from the git tag via `hatch-vcs`;

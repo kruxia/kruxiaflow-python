@@ -28,17 +28,106 @@ class WorkflowAlreadyEndedError(KruxiaFlowError):
     """The workflow has already completed or failed, so it cannot be cancelled."""
 
 
+class DuplicateWorkflowError(KruxiaFlowError):
+    """A workflow was already started with this `unique_key`."""
+
+
+# The server's routes. Both clients build their requests from the functions
+# below, so the sync and the async client cannot come to disagree about them.
+_DEFINITIONS = "/api/v1/workflow_definitions"
+_WORKFLOWS = "/api/v1/workflows"
+
+
+def _server_message(response: httpx.Response) -> str | None:
+    """What the server says went wrong, or None if it did not say.
+
+    The server answers an error with
+    `{"error": {"code", "message", "details": {"field_errors": {field: [...]}}}}`.
+    Field errors are the specific part, so they are given with the message.
+    """
+    try:
+        error = response.json()["error"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(error, dict):
+        return None
+    message = error.get("message")
+    message = message if isinstance(message, str) and message else None
+    details = error.get("details")
+    fields = details.get("field_errors") if isinstance(details, dict) else None
+    specifics = [
+        f"{field}: {problem}"
+        for field, problems in (fields.items() if isinstance(fields, dict) else [])
+        for problem in (problems if isinstance(problems, list) else [problems])
+    ]
+    if specifics:
+        return f"{message or 'Validation failed'}: " + "; ".join(specifics)
+    return message
+
+
+def _error_text(response: httpx.Response) -> str:
+    """The server's message, or failing that the body it sent."""
+    return _server_message(response) or response.text
+
+
 def _conflict_message(response: httpx.Response, workflow_id: str) -> str:
     """The server's reason for a 409, or a plain one if it gave none."""
-    try:
-        message = response.json()["error"]["message"]
-    except (ValueError, KeyError, TypeError):
-        message = None
-    if isinstance(message, str) and message:
-        return message
-    return (
+    return _server_message(response) or (
         f"Workflow '{workflow_id}' has already completed or failed and "
         "cannot be cancelled"
+    )
+
+
+def _deploy_request(workflow: Workflow) -> dict[str, Any]:
+    """The request that deploys a definition: the YAML that `to_yaml()` writes."""
+    return {
+        "url": _DEFINITIONS,
+        "content": workflow.to_yaml(),
+        "headers": {"Content-Type": "application/yaml"},
+    }
+
+
+def _deploy_error(error: httpx.HTTPStatusError) -> KruxiaFlowError:
+    response = error.response
+    if response.status_code == 401:
+        return AuthenticationError("Authentication failed")
+    return DeploymentError(
+        f"Deployment failed: {response.status_code} - {_error_text(response)}"
+    )
+
+
+def _start_request(
+    workflow_name: str,
+    inputs: dict[str, Any] | None,
+    version: str | None,
+    unique_key: str | None,
+) -> dict[str, Any]:
+    """The request that starts a workflow from a deployed definition."""
+    # The server requires `input`, and requires it to be an object
+    body: dict[str, Any] = {"definition_name": workflow_name, "input": inputs or {}}
+    if version:
+        body["version"] = version
+    if unique_key:
+        body["unique_key"] = unique_key
+    return {"url": _WORKFLOWS, "json": body}
+
+
+def _start_error(error: httpx.HTTPStatusError, workflow_name: str) -> KruxiaFlowError:
+    response = error.response
+    if response.status_code == 401:
+        return AuthenticationError("Authentication failed")
+    if response.status_code == 404:
+        return WorkflowNotFoundError(
+            _server_message(response)
+            or f"Workflow definition '{workflow_name}' not found"
+        )
+    if response.status_code == 409:
+        return DuplicateWorkflowError(
+            _server_message(response)
+            or "A workflow was already started with this unique_key"
+        )
+    return KruxiaFlowError(
+        f"Failed to start workflow: {response.status_code} - {_error_text(response)}"
     )
 
 
@@ -54,12 +143,13 @@ class KruxiaFlow:
             api_token=os.environ["KRUXIAFLOW_TOKEN"]
         )
 
-        # Deploy a workflow
+        # Deploy a workflow definition
         result = client.deploy(workflow)
-        print(f"Deployed: {result['workflow_id']}")
+        print(f"Deployed: {result['name']} {result['version']}")
 
-        # Check status
-        status = client.get_workflow(result['workflow_id'])
+        # Start it, and check its status
+        instance = client.start_workflow(workflow.name, inputs={"user_id": "123"})
+        status = client.get_workflow(instance["workflow_id"])
     """
 
     def __init__(
@@ -107,30 +197,30 @@ class KruxiaFlow:
         )
 
     def deploy(self, workflow: Workflow) -> dict[str, Any]:
-        """Deploy a workflow to the server.
+        """Deploy a workflow definition to the server.
+
+        The definition is sent as the YAML that `workflow.to_yaml()` writes.
+        The server checks it and gives it a version. Deploying a definition
+        that is the same as the latest one makes no new version.
 
         Args:
             workflow: Workflow to deploy
 
         Returns:
-            Response containing workflow_id and deployment status
+            The server's answer: the definition's `name`, its `version` and
+            `created_at`, and `unchanged: True` when no new version was made
 
         Raises:
-            DeploymentError: If deployment fails
+            DeploymentError: If the server refuses the definition (its reasons
+                are in the message) or cannot be reached
+            AuthenticationError: If the token is not accepted
         """
         try:
-            response = self._client.post(
-                "/api/v1/workflows",
-                json=workflow.to_dict(),
-            )
+            response = self._client.post(**_deploy_request(workflow))
             response.raise_for_status()
             return response.json()
         except httpx.HTTPStatusError as e:
-            if e.response.status_code == 401:
-                raise AuthenticationError("Authentication failed") from e
-            raise DeploymentError(
-                f"Deployment failed: {e.response.status_code} - {e.response.text}"
-            ) from e
+            raise _deploy_error(e) from e
         except httpx.RequestError as e:
             raise DeploymentError(f"Request failed: {e}") from e
 
@@ -140,40 +230,38 @@ class KruxiaFlow:
         *,
         inputs: dict[str, Any] | None = None,
         version: str | None = None,
+        unique_key: str | None = None,
     ) -> dict[str, Any]:
-        """Start a workflow execution by name.
+        """Start a workflow from a deployed definition.
 
         Args:
-            workflow_name: Name of the workflow to start
-            inputs: Input parameters for the workflow
-            version: Optional version (default: latest)
+            workflow_name: Name of the workflow definition to start
+            inputs: The workflow's inputs, read in the definition as
+                `Input("name")`
+            version: A version of the definition (default: the latest)
+            unique_key: A key that makes the start happen once: a second
+                start with the same key is refused
 
         Returns:
-            Response containing workflow instance ID and status
+            The server's answer: `workflow_id`, `definition_name`,
+            `definition_version`, `status` and `created_at`
 
         Raises:
-            KruxiaFlowError: If starting fails
+            WorkflowNotFoundError: If no definition of that name (or that
+                version of it) is deployed
+            DuplicateWorkflowError: If a workflow was already started with
+                this `unique_key`
+            AuthenticationError: If the token is not accepted
+            KruxiaFlowError: If starting fails for another reason
         """
-        body: dict[str, Any] = {"name": workflow_name}
-        if inputs:
-            body["inputs"] = inputs
-        if version:
-            body["version"] = version
-
         try:
-            response = self._client.post("/api/v1/workflows/start", json=body)
+            response = self._client.post(
+                **_start_request(workflow_name, inputs, version, unique_key)
+            )
             response.raise_for_status()
             return response.json()
         except httpx.HTTPStatusError as e:
-            if e.response.status_code == 401:
-                raise AuthenticationError("Authentication failed") from e
-            if e.response.status_code == 404:
-                raise WorkflowNotFoundError(
-                    f"Workflow '{workflow_name}' not found"
-                ) from e
-            raise KruxiaFlowError(
-                f"Failed to start workflow: {e.response.status_code} - {e.response.text}"
-            ) from e
+            raise _start_error(e, workflow_name) from e
         except httpx.RequestError as e:
             raise KruxiaFlowError(f"Request failed: {e}") from e
 
@@ -387,27 +475,30 @@ class AsyncKruxiaFlow:
         )
 
     async def deploy(self, workflow: Workflow) -> dict[str, Any]:
-        """Deploy a workflow to the server.
+        """Deploy a workflow definition to the server.
+
+        The definition is sent as the YAML that `workflow.to_yaml()` writes.
+        The server checks it and gives it a version. Deploying a definition
+        that is the same as the latest one makes no new version.
 
         Args:
             workflow: Workflow to deploy
 
         Returns:
-            Response containing workflow_id and deployment status
+            The server's answer: the definition's `name`, its `version` and
+            `created_at`, and `unchanged: True` when no new version was made
+
+        Raises:
+            DeploymentError: If the server refuses the definition (its reasons
+                are in the message) or cannot be reached
+            AuthenticationError: If the token is not accepted
         """
         try:
-            response = await self._client.post(
-                "/api/v1/workflows",
-                json=workflow.to_dict(),
-            )
+            response = await self._client.post(**_deploy_request(workflow))
             response.raise_for_status()
             return response.json()
         except httpx.HTTPStatusError as e:
-            if e.response.status_code == 401:
-                raise AuthenticationError("Authentication failed") from e
-            raise DeploymentError(
-                f"Deployment failed: {e.response.status_code} - {e.response.text}"
-            ) from e
+            raise _deploy_error(e) from e
         except httpx.RequestError as e:
             raise DeploymentError(f"Request failed: {e}") from e
 
@@ -433,6 +524,106 @@ class AsyncKruxiaFlow:
                 ) from e
             raise KruxiaFlowError(
                 f"Failed to get workflow: {e.response.status_code} - {e.response.text}"
+            ) from e
+        except httpx.RequestError as e:
+            raise KruxiaFlowError(f"Request failed: {e}") from e
+
+    async def start_workflow(
+        self,
+        workflow_name: str,
+        *,
+        inputs: dict[str, Any] | None = None,
+        version: str | None = None,
+        unique_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Start a workflow from a deployed definition.
+
+        Args:
+            workflow_name: Name of the workflow definition to start
+            inputs: The workflow's inputs, read in the definition as
+                `Input("name")`
+            version: A version of the definition (default: the latest)
+            unique_key: A key that makes the start happen once: a second
+                start with the same key is refused
+
+        Returns:
+            The server's answer: `workflow_id`, `definition_name`,
+            `definition_version`, `status` and `created_at`
+
+        Raises:
+            WorkflowNotFoundError: If no definition of that name (or that
+                version of it) is deployed
+            DuplicateWorkflowError: If a workflow was already started with
+                this `unique_key`
+            AuthenticationError: If the token is not accepted
+            KruxiaFlowError: If starting fails for another reason
+        """
+        try:
+            response = await self._client.post(
+                **_start_request(workflow_name, inputs, version, unique_key)
+            )
+            response.raise_for_status()
+            return response.json()
+        except httpx.HTTPStatusError as e:
+            raise _start_error(e, workflow_name) from e
+        except httpx.RequestError as e:
+            raise KruxiaFlowError(f"Request failed: {e}") from e
+
+    async def get_workflow_output(self, workflow_id: str) -> dict[str, Any]:
+        """Get workflow output.
+
+        Returns all activity outputs for a completed workflow.
+
+        Args:
+            workflow_id: Unique workflow execution ID
+
+        Returns:
+            Dictionary of activity outputs
+        """
+        try:
+            response = await self._client.get(f"/api/v1/workflows/{workflow_id}/output")
+            response.raise_for_status()
+            return response.json()
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 401:
+                raise AuthenticationError("Authentication failed") from e
+            if e.response.status_code == 404:
+                raise WorkflowNotFoundError(
+                    f"Workflow '{workflow_id}' not found"
+                ) from e
+            raise KruxiaFlowError(
+                f"Failed to get workflow output: {e.response.status_code} - {e.response.text}"
+            ) from e
+        except httpx.RequestError as e:
+            raise KruxiaFlowError(f"Request failed: {e}") from e
+
+    async def get_activity_output(
+        self, workflow_id: str, activity_key: str
+    ) -> dict[str, Any]:
+        """Get output for a specific activity.
+
+        Args:
+            workflow_id: Unique workflow execution ID
+            activity_key: Activity key within the workflow
+
+        Returns:
+            Activity output data
+        """
+        try:
+            response = await self._client.get(
+                f"/api/v1/workflows/{workflow_id}/activities/{activity_key}/output"
+            )
+            response.raise_for_status()
+            return response.json()
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 401:
+                raise AuthenticationError("Authentication failed") from e
+            if e.response.status_code == 404:
+                raise WorkflowNotFoundError(
+                    f"Workflow '{workflow_id}' or activity '{activity_key}' not found"
+                ) from e
+            raise KruxiaFlowError(
+                f"Failed to get activity output: {e.response.status_code} - {e.response.text}"
             ) from e
         except httpx.RequestError as e:
             raise KruxiaFlowError(f"Request failed: {e}") from e

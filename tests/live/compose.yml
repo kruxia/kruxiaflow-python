@@ -1,0 +1,63 @@
+# A Kruxia Flow server for the live tests (tests/live/conftest.py).
+#
+#   docker compose -f tests/live/compose.yml up -d
+#   KRUXIAFLOW_LIVE_URL=http://127.0.0.1:18080 uv run pytest tests/live --no-cov
+#   docker compose -f tests/live/compose.yml down -v
+#
+# The image is pinned so that a server release cannot break the SDK's CI
+# unseen. To check the SDK against another version:
+#   KRUXIAFLOW_IMAGE=kruxia/kruxiaflow:<version> docker compose -f tests/live/compose.yml up -d
+name: kruxiaflow-python-live
+
+services:
+  # One-shot: the RSA keypair the server signs its tokens with
+  keygen:
+    image: postgres:17-bookworm
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        if [ ! -f /keys/private.pem ]; then
+          openssl genrsa -out /keys/private.pem 2048 &&
+          openssl rsa -in /keys/private.pem -pubout -out /keys/public.pem &&
+          chmod 644 /keys/private.pem /keys/public.pem
+        fi
+    volumes:
+      - keys:/keys
+
+  postgres:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_USER: kruxiaflow
+      POSTGRES_PASSWORD: kruxiaflow-live
+      POSTGRES_DB: kruxiaflow
+    command: ["postgres", "-c", "max_connections=300"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kruxiaflow"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  kruxiaflow:
+    image: ${KRUXIAFLOW_IMAGE:-kruxia/kruxiaflow:0.16.1}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      keygen:
+        condition: service_completed_successfully
+    command: ["serve", "--migrate", "--seed-client"]
+    ports:
+      # Loopback only: the client credentials below are for tests
+      - "127.0.0.1:${KRUXIAFLOW_LIVE_PORT:-18080}:8080"
+    environment:
+      DATABASE_URL: postgres://kruxiaflow:kruxiaflow-live@postgres:5432/kruxiaflow
+      KRUXIAFLOW_CLIENT_ID: kruxiaflow-live
+      KRUXIAFLOW_CLIENT_SECRET: kruxiaflow-live-secret
+      KRUXIAFLOW_OAUTH_TOKEN_ISSUER: http://localhost:8080
+      KRUXIAFLOW_OAUTH_TOKEN_AUDIENCE: kruxiaflow-api
+      KRUXIAFLOW_OAUTH_RSA_PRIVATE_KEY_PEM_FILE: /secrets/private.pem
+      KRUXIAFLOW_OAUTH_RSA_PUBLIC_KEY_PEM_FILE: /secrets/public.pem
+    volumes:
+      - keys:/secrets:ro
+
+volumes:
+  keys:

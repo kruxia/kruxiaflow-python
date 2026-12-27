@@ -34,6 +34,21 @@ def simple_workflow() -> Workflow:
     return Workflow(name="test_workflow", activities=[step1])
 
 
+# The server's answers (0.16.1): to a deployment, and to a start
+DEPLOYED = {
+    "name": "test_workflow",
+    "version": "20261227.161701.675965",
+    "created_at": "2026-12-27T16:17:01.675965Z",
+}
+STARTED = {
+    "workflow_id": "01a2b84a-86f0-7c41-858c-44016b453f32",
+    "definition_name": "my_workflow",
+    "definition_version": "20261227.161701.675965",
+    "status": "created",
+    "created_at": "2026-12-27T16:17:01.680812Z",
+}
+
+
 @pytest.fixture
 def clean_env():
     """Clear Kruxia Flow environment variables."""
@@ -161,8 +176,9 @@ class TestKruxiaFlowDeploy:
     def test_deploy_success(self, httpx_mock: HTTPXMock, simple_workflow: Workflow):
         httpx_mock.add_response(
             method="POST",
-            url="http://localhost:8080/api/v1/workflows",
-            json={"workflow_id": "wf-123", "status": "deployed"},
+            url="http://localhost:8080/api/v1/workflow_definitions",
+            status_code=201,
+            json=DEPLOYED,
         )
 
         with KruxiaFlow(
@@ -171,13 +187,12 @@ class TestKruxiaFlowDeploy:
         ) as client:
             result = client.deploy(simple_workflow)
 
-        assert result["workflow_id"] == "wf-123"
-        assert result["status"] == "deployed"
+        assert result == DEPLOYED
 
     def test_deploy_auth_error(self, httpx_mock: HTTPXMock, simple_workflow: Workflow):
         httpx_mock.add_response(
             method="POST",
-            url="http://localhost:8080/api/v1/workflows",
+            url="http://localhost:8080/api/v1/workflow_definitions",
             status_code=401,
             text="Unauthorized",
         )
@@ -194,7 +209,7 @@ class TestKruxiaFlowDeploy:
     def test_deploy_failure(self, httpx_mock: HTTPXMock, simple_workflow: Workflow):
         httpx_mock.add_response(
             method="POST",
-            url="http://localhost:8080/api/v1/workflows",
+            url="http://localhost:8080/api/v1/workflow_definitions",
             status_code=400,
             text="Invalid workflow",
         )
@@ -213,7 +228,7 @@ class TestKruxiaFlowDeploy:
     ):
         httpx_mock.add_exception(
             httpx.ConnectError("Connection refused"),
-            url="http://localhost:8080/api/v1/workflows",
+            url="http://localhost:8080/api/v1/workflow_definitions",
         )
 
         with (
@@ -238,8 +253,9 @@ class TestKruxiaFlowStartWorkflow:
     def test_start_workflow_success(self, httpx_mock: HTTPXMock):
         httpx_mock.add_response(
             method="POST",
-            url="http://localhost:8080/api/v1/workflows/start",
-            json={"instance_id": "inst-123", "status": "running"},
+            url="http://localhost:8080/api/v1/workflows",
+            status_code=201,
+            json=STARTED,
         )
 
         with KruxiaFlow(
@@ -248,13 +264,14 @@ class TestKruxiaFlowStartWorkflow:
         ) as client:
             result = client.start_workflow("my_workflow")
 
-        assert result["instance_id"] == "inst-123"
+        assert result == STARTED
 
     def test_start_workflow_with_inputs(self, httpx_mock: HTTPXMock):
         httpx_mock.add_response(
             method="POST",
-            url="http://localhost:8080/api/v1/workflows/start",
-            json={"instance_id": "inst-456"},
+            url="http://localhost:8080/api/v1/workflows",
+            status_code=201,
+            json=STARTED,
         )
 
         with KruxiaFlow(
@@ -267,21 +284,21 @@ class TestKruxiaFlowStartWorkflow:
                 version="2.0.0",
             )
 
-        assert result["instance_id"] == "inst-456"
+        assert result == STARTED
 
         # Verify request body
         request = httpx_mock.get_request()
         import json
 
         body = json.loads(request.content)
-        assert body["name"] == "my_workflow"
-        assert body["inputs"] == {"param1": "value1"}
+        assert body["definition_name"] == "my_workflow"
+        assert body["input"] == {"param1": "value1"}
         assert body["version"] == "2.0.0"
 
     def test_start_workflow_not_found(self, httpx_mock: HTTPXMock):
         httpx_mock.add_response(
             method="POST",
-            url="http://localhost:8080/api/v1/workflows/start",
+            url="http://localhost:8080/api/v1/workflows",
             status_code=404,
             text="Not found",
         )
@@ -298,7 +315,7 @@ class TestKruxiaFlowStartWorkflow:
     def test_start_workflow_auth_error(self, httpx_mock: HTTPXMock):
         httpx_mock.add_response(
             method="POST",
-            url="http://localhost:8080/api/v1/workflows/start",
+            url="http://localhost:8080/api/v1/workflows",
             status_code=401,
         )
 
@@ -314,7 +331,7 @@ class TestKruxiaFlowStartWorkflow:
     def test_start_workflow_server_error(self, httpx_mock: HTTPXMock):
         httpx_mock.add_response(
             method="POST",
-            url="http://localhost:8080/api/v1/workflows/start",
+            url="http://localhost:8080/api/v1/workflows",
             status_code=500,
             text="Internal server error",
         )
@@ -331,7 +348,7 @@ class TestKruxiaFlowStartWorkflow:
     def test_start_workflow_network_error(self, httpx_mock: HTTPXMock):
         httpx_mock.add_exception(
             httpx.ConnectError("Connection refused"),
-            url="http://localhost:8080/api/v1/workflows/start",
+            url="http://localhost:8080/api/v1/workflows",
         )
 
         with (
@@ -853,8 +870,9 @@ class TestAsyncKruxiaFlowDeploy:
     ):
         httpx_mock.add_response(
             method="POST",
-            url="http://localhost:8080/api/v1/workflows",
-            json={"workflow_id": "wf-123", "status": "deployed"},
+            url="http://localhost:8080/api/v1/workflow_definitions",
+            status_code=201,
+            json=DEPLOYED,
         )
 
         async with AsyncKruxiaFlow(
@@ -863,7 +881,7 @@ class TestAsyncKruxiaFlowDeploy:
         ) as client:
             result = await client.deploy(simple_workflow)
 
-        assert result["workflow_id"] == "wf-123"
+        assert result == DEPLOYED
 
     @pytest.mark.asyncio
     async def test_deploy_auth_error(
@@ -871,7 +889,7 @@ class TestAsyncKruxiaFlowDeploy:
     ):
         httpx_mock.add_response(
             method="POST",
-            url="http://localhost:8080/api/v1/workflows",
+            url="http://localhost:8080/api/v1/workflow_definitions",
             status_code=401,
         )
 
@@ -888,7 +906,7 @@ class TestAsyncKruxiaFlowDeploy:
     ):
         httpx_mock.add_response(
             method="POST",
-            url="http://localhost:8080/api/v1/workflows",
+            url="http://localhost:8080/api/v1/workflow_definitions",
             status_code=400,
             text="Bad request",
         )
@@ -906,7 +924,7 @@ class TestAsyncKruxiaFlowDeploy:
     ):
         httpx_mock.add_exception(
             httpx.ConnectError("Connection refused"),
-            url="http://localhost:8080/api/v1/workflows",
+            url="http://localhost:8080/api/v1/workflow_definitions",
         )
 
         async with AsyncKruxiaFlow(
@@ -1117,3 +1135,281 @@ class TestAsyncKruxiaFlowCancelWorkflow:
         ) as client:
             with pytest.raises(KruxiaFlowError, match="Request failed"):
                 await client.cancel_workflow("wf-123")
+
+
+@pytest.mark.usefixtures("clean_env")
+class TestAsyncKruxiaFlowStartWorkflow:
+    """Test AsyncKruxiaFlow start_workflow method."""
+
+    @pytest.mark.asyncio
+    async def test_start_workflow_success(self, httpx_mock: HTTPXMock):
+        httpx_mock.add_response(
+            method="POST",
+            url="http://localhost:8080/api/v1/workflows",
+            status_code=201,
+            json=STARTED,
+        )
+
+        async with AsyncKruxiaFlow(
+            api_url="http://localhost:8080",
+            api_token="token",
+        ) as client:
+            result = await client.start_workflow("my_workflow")
+
+        assert result == STARTED
+
+    @pytest.mark.asyncio
+    async def test_start_workflow_with_inputs(self, httpx_mock: HTTPXMock):
+        import json
+
+        httpx_mock.add_response(
+            method="POST",
+            url="http://localhost:8080/api/v1/workflows",
+            status_code=201,
+            json=STARTED,
+        )
+
+        async with AsyncKruxiaFlow(
+            api_url="http://localhost:8080",
+            api_token="token",
+        ) as client:
+            result = await client.start_workflow(
+                "my_workflow",
+                inputs={"param1": "value1"},
+                version="2.0.0",
+            )
+
+        assert result == STARTED
+
+        request = httpx_mock.get_request()
+        body = json.loads(request.content)
+        assert body["definition_name"] == "my_workflow"
+        assert body["input"] == {"param1": "value1"}
+        assert body["version"] == "2.0.0"
+
+    @pytest.mark.asyncio
+    async def test_start_workflow_not_found(self, httpx_mock: HTTPXMock):
+        httpx_mock.add_response(
+            method="POST",
+            url="http://localhost:8080/api/v1/workflows",
+            status_code=404,
+            text="Not found",
+        )
+
+        async with AsyncKruxiaFlow(
+            api_url="http://localhost:8080",
+            api_token="token",
+        ) as client:
+            with pytest.raises(WorkflowNotFoundError, match="not found"):
+                await client.start_workflow("nonexistent")
+
+    @pytest.mark.asyncio
+    async def test_start_workflow_auth_error(self, httpx_mock: HTTPXMock):
+        httpx_mock.add_response(
+            method="POST",
+            url="http://localhost:8080/api/v1/workflows",
+            status_code=401,
+        )
+
+        async with AsyncKruxiaFlow(
+            api_url="http://localhost:8080",
+            api_token="token",
+        ) as client:
+            with pytest.raises(AuthenticationError):
+                await client.start_workflow("my_workflow")
+
+    @pytest.mark.asyncio
+    async def test_start_workflow_server_error(self, httpx_mock: HTTPXMock):
+        httpx_mock.add_response(
+            method="POST",
+            url="http://localhost:8080/api/v1/workflows",
+            status_code=500,
+            text="Internal server error",
+        )
+
+        async with AsyncKruxiaFlow(
+            api_url="http://localhost:8080",
+            api_token="token",
+        ) as client:
+            with pytest.raises(KruxiaFlowError, match="Failed to start workflow"):
+                await client.start_workflow("my_workflow")
+
+    @pytest.mark.asyncio
+    async def test_start_workflow_network_error(self, httpx_mock: HTTPXMock):
+        httpx_mock.add_exception(
+            httpx.ConnectError("Connection refused"),
+            url="http://localhost:8080/api/v1/workflows",
+        )
+
+        async with AsyncKruxiaFlow(
+            api_url="http://localhost:8080",
+            api_token="token",
+        ) as client:
+            with pytest.raises(KruxiaFlowError, match="Request failed"):
+                await client.start_workflow("my_workflow")
+
+
+@pytest.mark.usefixtures("clean_env")
+class TestAsyncKruxiaFlowGetWorkflowOutput:
+    """Test AsyncKruxiaFlow get_workflow_output method."""
+
+    @pytest.mark.asyncio
+    async def test_get_workflow_output_success(self, httpx_mock: HTTPXMock):
+        httpx_mock.add_response(
+            method="GET",
+            url="http://localhost:8080/api/v1/workflows/wf-123/output",
+            json={"step1": {"result": "done"}, "step2": {"count": 42}},
+        )
+
+        async with AsyncKruxiaFlow(
+            api_url="http://localhost:8080",
+            api_token="token",
+        ) as client:
+            result = await client.get_workflow_output("wf-123")
+
+        assert result["step1"]["result"] == "done"
+        assert result["step2"]["count"] == 42
+
+    @pytest.mark.asyncio
+    async def test_get_workflow_output_not_found(self, httpx_mock: HTTPXMock):
+        httpx_mock.add_response(
+            method="GET",
+            url="http://localhost:8080/api/v1/workflows/nonexistent/output",
+            status_code=404,
+        )
+
+        async with AsyncKruxiaFlow(
+            api_url="http://localhost:8080",
+            api_token="token",
+        ) as client:
+            with pytest.raises(WorkflowNotFoundError):
+                await client.get_workflow_output("nonexistent")
+
+    @pytest.mark.asyncio
+    async def test_get_workflow_output_auth_error(self, httpx_mock: HTTPXMock):
+        httpx_mock.add_response(
+            method="GET",
+            url="http://localhost:8080/api/v1/workflows/wf-123/output",
+            status_code=401,
+        )
+
+        async with AsyncKruxiaFlow(
+            api_url="http://localhost:8080",
+            api_token="token",
+        ) as client:
+            with pytest.raises(AuthenticationError):
+                await client.get_workflow_output("wf-123")
+
+    @pytest.mark.asyncio
+    async def test_get_workflow_output_server_error(self, httpx_mock: HTTPXMock):
+        httpx_mock.add_response(
+            method="GET",
+            url="http://localhost:8080/api/v1/workflows/wf-123/output",
+            status_code=500,
+            text="Internal server error",
+        )
+
+        async with AsyncKruxiaFlow(
+            api_url="http://localhost:8080",
+            api_token="token",
+        ) as client:
+            with pytest.raises(KruxiaFlowError, match="Failed to get workflow output"):
+                await client.get_workflow_output("wf-123")
+
+    @pytest.mark.asyncio
+    async def test_get_workflow_output_network_error(self, httpx_mock: HTTPXMock):
+        httpx_mock.add_exception(
+            httpx.ConnectError("Connection refused"),
+            url="http://localhost:8080/api/v1/workflows/wf-123/output",
+        )
+
+        async with AsyncKruxiaFlow(
+            api_url="http://localhost:8080",
+            api_token="token",
+        ) as client:
+            with pytest.raises(KruxiaFlowError, match="Request failed"):
+                await client.get_workflow_output("wf-123")
+
+
+@pytest.mark.usefixtures("clean_env")
+class TestAsyncKruxiaFlowGetActivityOutput:
+    """Test AsyncKruxiaFlow get_activity_output method."""
+
+    @pytest.mark.asyncio
+    async def test_get_activity_output_success(self, httpx_mock: HTTPXMock):
+        httpx_mock.add_response(
+            method="GET",
+            url="http://localhost:8080/api/v1/workflows/wf-123/activities/step1/output",
+            json={"result": "success", "data": [1, 2, 3]},
+        )
+
+        async with AsyncKruxiaFlow(
+            api_url="http://localhost:8080",
+            api_token="token",
+        ) as client:
+            result = await client.get_activity_output("wf-123", "step1")
+
+        assert result["result"] == "success"
+        assert result["data"] == [1, 2, 3]
+
+    @pytest.mark.asyncio
+    async def test_get_activity_output_not_found(self, httpx_mock: HTTPXMock):
+        httpx_mock.add_response(
+            method="GET",
+            url="http://localhost:8080/api/v1/workflows/wf-123/activities/missing/output",
+            status_code=404,
+        )
+
+        async with AsyncKruxiaFlow(
+            api_url="http://localhost:8080",
+            api_token="token",
+        ) as client:
+            with pytest.raises(
+                WorkflowNotFoundError, match="activity 'missing' not found"
+            ):
+                await client.get_activity_output("wf-123", "missing")
+
+    @pytest.mark.asyncio
+    async def test_get_activity_output_auth_error(self, httpx_mock: HTTPXMock):
+        httpx_mock.add_response(
+            method="GET",
+            url="http://localhost:8080/api/v1/workflows/wf-123/activities/step1/output",
+            status_code=401,
+        )
+
+        async with AsyncKruxiaFlow(
+            api_url="http://localhost:8080",
+            api_token="token",
+        ) as client:
+            with pytest.raises(AuthenticationError):
+                await client.get_activity_output("wf-123", "step1")
+
+    @pytest.mark.asyncio
+    async def test_get_activity_output_server_error(self, httpx_mock: HTTPXMock):
+        httpx_mock.add_response(
+            method="GET",
+            url="http://localhost:8080/api/v1/workflows/wf-123/activities/step1/output",
+            status_code=500,
+            text="Internal server error",
+        )
+
+        async with AsyncKruxiaFlow(
+            api_url="http://localhost:8080",
+            api_token="token",
+        ) as client:
+            with pytest.raises(KruxiaFlowError, match="Failed to get activity output"):
+                await client.get_activity_output("wf-123", "step1")
+
+    @pytest.mark.asyncio
+    async def test_get_activity_output_network_error(self, httpx_mock: HTTPXMock):
+        httpx_mock.add_exception(
+            httpx.ConnectError("Connection refused"),
+            url="http://localhost:8080/api/v1/workflows/wf-123/activities/step1/output",
+        )
+
+        async with AsyncKruxiaFlow(
+            api_url="http://localhost:8080",
+            api_token="token",
+        ) as client:
+            with pytest.raises(KruxiaFlowError, match="Request failed"):
+                await client.get_activity_output("wf-123", "step1")
