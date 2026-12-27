@@ -187,13 +187,34 @@ class RetrySettings(BaseModel):
 
 
 class CacheSettings(BaseModel):
-    """Cache configuration."""
+    """Cache configuration.
+
+    The server caches an activity's result under a key it works out itself,
+    from the activity's name and its resolved parameters. It is written to the
+    definition as the server reads it: `cache: true` and, when `ttl` is given,
+    `cache_ttl` in whole seconds.
+
+    Example:
+        ActivitySettings(cache=CacheSettings(ttl=3600))  # cache for an hour
+        ActivitySettings(cache=True)  # cache, with the server's default TTL
+    """
 
     model_config = ConfigDict(validate_assignment=True)
 
     enabled: bool = True
-    ttl: int
-    key: str | None = None
+    ttl: int | None = Field(default=None, ge=0)
+    key: None = None
+
+    @field_validator("key", mode="before")
+    @classmethod
+    def refuse_key(cls, value: Any) -> None:
+        """The server has no setting for the cache key."""
+        if value is not None:
+            raise ValueError(
+                "The cache key cannot be set: the server works it out from the "
+                "activity's name and its resolved parameters. Leave `key` out"
+            )
+        return
 
 
 class BudgetSettings(BaseModel):
@@ -212,10 +233,14 @@ class ActivitySettings(BaseModel):
 
     timeout_seconds: int | None = None
     retry: RetrySettings | None = None
-    cache: CacheSettings | None = None
+    cache: CacheSettings | bool | None = None
     budget: BudgetSettings | None = None
     delay: str | None = None
     scheduled_for: str | None = None
+    # The server reads these two on the activity itself, beside `settings`, and
+    # that is where they are written. `Activity(streaming=..., iteration_scoped=...)`
+    # sets them there directly; these fields are kept for code that already
+    # sets them here.
     streaming: bool | None = None
     iteration_scoped: bool | None = None
 
@@ -303,6 +328,10 @@ class Activity(BaseModel):
     settings: ActivitySettings = Field(default_factory=ActivitySettings)
     depends_on: list[str | Dependency] = Field(default_factory=list)
     outputs: list[ActivityOutputDefinition] = Field(default_factory=list)
+    streaming: bool | None = None
+    """Stream the activity's output as it is produced."""
+    iteration_scoped: bool | None = None
+    """Keep the activity's outputs per loop iteration."""
 
     @field_validator("parameters", mode="before")
     @classmethod
@@ -465,14 +494,13 @@ class Activity(BaseModel):
             if self.settings.retry.max_seconds is not None:
                 retry_dict["max_seconds"] = self.settings.retry.max_seconds
             settings_dict["retry"] = retry_dict
-        if self.settings.cache is not None:
-            cache_dict: dict[str, Any] = {
-                "enabled": self.settings.cache.enabled,
-                "ttl": self.settings.cache.ttl,
-            }
-            if self.settings.cache.key is not None:
-                cache_dict["key"] = self.settings.cache.key
-            settings_dict["cache"] = cache_dict
+        cache = self.settings.cache
+        if isinstance(cache, bool):
+            settings_dict["cache"] = cache
+        elif cache is not None:
+            settings_dict["cache"] = cache.enabled
+            if cache.ttl is not None:
+                settings_dict["cache_ttl"] = cache.ttl
         if self.settings.budget is not None:
             settings_dict["budget"] = {
                 "limit": self.settings.budget.limit,
@@ -482,13 +510,17 @@ class Activity(BaseModel):
             settings_dict["delay"] = self.settings.delay
         if self.settings.scheduled_for is not None:
             settings_dict["scheduled_for"] = self.settings.scheduled_for
-        if self.settings.streaming is not None:
-            settings_dict["streaming"] = self.settings.streaming
-        if self.settings.iteration_scoped is not None:
-            settings_dict["iteration_scoped"] = self.settings.iteration_scoped
 
         if settings_dict:
             result["settings"] = settings_dict
+
+        # The server reads these on the activity itself, not under `settings`
+        iteration_scoped = self._activity_level("iteration_scoped")
+        if iteration_scoped is not None:
+            result["iteration_scoped"] = iteration_scoped
+        streaming = self._activity_level("streaming")
+        if streaming is not None:
+            result["streaming"] = streaming
 
         # Add dependencies
         if self.depends_on:
@@ -526,6 +558,21 @@ class Activity(BaseModel):
             result["outputs"] = outputs_list
 
         return result
+
+    def _activity_level(self, name: str) -> bool | None:
+        """Value of a flag that can be given on the activity or in its settings.
+
+        Raises:
+            ValueError: If both are given and they differ
+        """
+        own: bool | None = getattr(self, name)
+        from_settings: bool | None = getattr(self.settings, name)
+        if own is not None and from_settings is not None and own != from_settings:
+            raise ValueError(
+                f"Activity '{self.key}' has {name}={own} and "
+                f"settings.{name}={from_settings}. Set it once, on the activity"
+            )
+        return own if own is not None else from_settings
 
     def __str__(self) -> str:
         """Return YAML representation of the activity.

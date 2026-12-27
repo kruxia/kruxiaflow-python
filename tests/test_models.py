@@ -17,6 +17,8 @@ from kruxiaflow.models import (
     script,
 )
 
+from .server_shape import assert_server_shape
+
 
 class TestRetrySettings:
     """Tests for RetrySettings model."""
@@ -50,15 +52,32 @@ class TestRetrySettings:
 class TestCacheSettings:
     """Tests for CacheSettings model."""
 
-    def test_required_ttl(self):
+    def test_ttl(self):
         settings = CacheSettings(ttl=3600)
         assert settings.ttl == 3600
         assert settings.enabled is True
         assert settings.key is None
 
-    def test_custom_key(self):
-        settings = CacheSettings(ttl=3600, key="custom_key")
-        assert settings.key == "custom_key"
+    def test_ttl_is_optional(self):
+        """The server has a default TTL: `cache: true` alone is a definition."""
+        settings = CacheSettings()
+        assert settings.enabled is True
+        assert settings.ttl is None
+
+    def test_ttl_is_whole_seconds_from_zero(self):
+        with pytest.raises(ValueError):
+            CacheSettings(ttl=-1)
+        with pytest.raises(ValueError):
+            CacheSettings(ttl=1.5)
+
+    def test_key_cannot_be_set(self):
+        """The server works the cache key out itself; nothing maps to `key`."""
+        with pytest.raises(ValueError, match="cache key cannot be set"):
+            CacheSettings(ttl=3600, key="custom_key")
+        settings = CacheSettings(ttl=3600)
+        with pytest.raises(ValueError, match="cache key cannot be set"):
+            settings.key = "custom_key"
+        assert CacheSettings(ttl=3600, key=None).key is None
 
 
 class TestBudgetSettings:
@@ -185,7 +204,7 @@ class TestActivityDeclarativeConstruction:
             settings=ActivitySettings(
                 timeout_seconds=300,
                 retry=RetrySettings(max_attempts=5, strategy=BackoffStrategy.FIXED),
-                cache=CacheSettings(ttl=3600, key="my_key"),
+                cache=CacheSettings(ttl=3600),
                 budget=BudgetSettings(limit=10.0),
                 delay="5s",
                 streaming=True,
@@ -195,7 +214,6 @@ class TestActivityDeclarativeConstruction:
         assert activity.settings.retry.max_attempts == 5
         assert activity.settings.retry.strategy == BackoffStrategy.FIXED
         assert activity.settings.cache.ttl == 3600
-        assert activity.settings.cache.key == "my_key"
         assert activity.settings.budget.limit == 10.0
         assert activity.settings.budget.action == BudgetAction.ABORT
         assert activity.settings.delay == "5s"
@@ -375,7 +393,106 @@ class TestActivitySerialization:
             settings=ActivitySettings(iteration_scoped=True),
         )
         d = activity.to_dict()
-        assert d["settings"]["iteration_scoped"] is True
+        # On the activity, beside `settings`, where the server reads it
+        assert d["iteration_scoped"] is True
+        assert "settings" not in d
+
+
+class TestSettingsWhereTheServerReadsThem:
+    """`iteration_scoped`, `streaming` and `cache` as the server has them (#6)."""
+
+    @staticmethod
+    def served(activity: Activity) -> dict:
+        """The activity as the server receives it, checked against its shape."""
+        definition = yaml.safe_load(
+            Workflow(name="probe", activities=[activity]).to_yaml()
+        )
+        assert_server_shape(definition)
+        return definition["activities"][0]
+
+    @pytest.mark.parametrize("flag", ["iteration_scoped", "streaming"])
+    @pytest.mark.parametrize("value", [True, False])
+    def test_flag_given_on_the_activity(self, flag, value):
+        activity = Activity(key="a", activity_name="echo", **{flag: value})
+        served = self.served(activity)
+        assert served[flag] is value
+        assert "settings" not in served
+
+    @pytest.mark.parametrize("flag", ["iteration_scoped", "streaming"])
+    @pytest.mark.parametrize("value", [True, False])
+    def test_flag_given_in_settings_is_written_on_the_activity(self, flag, value):
+        activity = Activity(
+            key="a", activity_name="echo", settings=ActivitySettings(**{flag: value})
+        )
+        served = self.served(activity)
+        assert served[flag] is value
+        assert "settings" not in served
+
+    @pytest.mark.parametrize("flag", ["iteration_scoped", "streaming"])
+    def test_flag_not_given_is_not_written(self, flag):
+        served = self.served(Activity(key="a", activity_name="echo"))
+        assert flag not in served
+
+    @pytest.mark.parametrize("flag", ["iteration_scoped", "streaming"])
+    def test_flag_given_twice_the_same(self, flag):
+        activity = Activity(
+            key="a",
+            activity_name="echo",
+            settings=ActivitySettings(**{flag: True}),
+            **{flag: True},
+        )
+        assert self.served(activity)[flag] is True
+
+    @pytest.mark.parametrize("flag", ["iteration_scoped", "streaming"])
+    def test_flag_given_twice_and_differing_is_refused(self, flag):
+        activity = Activity(
+            key="a",
+            activity_name="echo",
+            settings=ActivitySettings(**{flag: False}),
+            **{flag: True},
+        )
+        with pytest.raises(ValueError, match=f"{flag}=True and settings.{flag}=False"):
+            activity.to_dict()
+
+    def test_settings_stay_beside_the_flags(self):
+        activity = Activity(
+            key="a",
+            activity_name="echo",
+            streaming=True,
+            settings=ActivitySettings(timeout_seconds=30, iteration_scoped=True),
+        )
+        served = self.served(activity)
+        assert served["settings"] == {"timeout_seconds": 30}
+        assert served["streaming"] is True
+        assert served["iteration_scoped"] is True
+
+    def test_cache_with_ttl(self):
+        activity = Activity(
+            key="a",
+            activity_name="echo",
+            settings=ActivitySettings(cache=CacheSettings(ttl=3600)),
+        )
+        assert self.served(activity)["settings"] == {"cache": True, "cache_ttl": 3600}
+
+    def test_cache_without_ttl(self):
+        for cache in (True, CacheSettings()):
+            activity = Activity(
+                key="a", activity_name="echo", settings=ActivitySettings(cache=cache)
+            )
+            assert self.served(activity)["settings"] == {"cache": True}
+
+    def test_cache_turned_off(self):
+        for cache in (False, CacheSettings(enabled=False)):
+            activity = Activity(
+                key="a", activity_name="echo", settings=ActivitySettings(cache=cache)
+            )
+            assert self.served(activity)["settings"] == {"cache": False}
+
+    def test_cache_from_a_dict(self):
+        activity = Activity(
+            key="a", activity_name="echo", settings={"cache": {"ttl": 60}}
+        )
+        assert self.served(activity)["settings"] == {"cache": True, "cache_ttl": 60}
 
 
 class TestWorkflow:

@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`iteration_scoped`, `streaming` and `cache` are written where the server
+  reads them (#6).** The first two were written under an activity's
+  `settings`, and `cache` as a map (`enabled`, `ttl`, `key`); a server from
+  0.14.0 refuses all three at deployment, and earlier ones dropped the first
+  two in silence.
+  - `iteration_scoped` and `streaming` are written on the activity, beside
+    `settings`. `Activity` takes them as fields of its own;
+    `ActivitySettings` still accepts them, and giving both with different
+    values is an error.
+  - `cache` is written as `cache: true` (or `false`) with `cache_ttl` in
+    seconds. `ActivitySettings(cache=True)` is accepted, and `CacheSettings`'
+    `ttl` is optional (the server has a default).
+  - **`CacheSettings(key=...)` is refused.** The server works the cache key
+    out from the activity's name and parameters, so a key given here was
+    never used.
+- **`base_seconds` and `max_seconds` of a retry are whole seconds (#7, by
+  @barkya28 in #9).** They were written as floats (`2.0`), which the server
+  refuses; examples 04 and 05 could not be deployed. A value with a fraction
+  is refused by the SDK.
+- **The tests check definitions against the server's shape**
+  (`tests/server_shape.py`, from the server at 0.16.1), for the keys and
+  value types above and for every example in `examples/`.
+
 ### Changed
 
 - Package version is now derived from the git tag via `hatch-vcs`;
