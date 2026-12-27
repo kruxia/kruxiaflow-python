@@ -77,13 +77,14 @@ jobs:
       - name: Install dependencies
         run: uv sync --extra dev
 
-      - name: Start a Kruxia Flow server
+      - name: Start the Kruxia Flow servers
         run: docker compose -f tests/live/compose.yml up -d
 
       - name: Run the live tests
         run: uv run pytest tests/live --no-cov
         env:
           KRUXIAFLOW_LIVE_URL: http://127.0.0.1:18080
+          KRUXIAFLOW_LIVE_DEV_URL: http://127.0.0.1:18081
 
       - name: Server logs
         if: failure()

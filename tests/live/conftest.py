@@ -15,6 +15,8 @@ import pytest
 from kruxiaflow import KruxiaFlow
 
 LIVE_URL = os.environ.get("KRUXIAFLOW_LIVE_URL", "").rstrip("/")
+# A server started as `kruxiaflow serve --insecure-dev` (compose: kruxiaflow-dev)
+LIVE_DEV_URL = os.environ.get("KRUXIAFLOW_LIVE_DEV_URL", "").rstrip("/")
 # The credentials tests/live/compose.yml seeds
 CLIENT_ID = os.environ.get("KRUXIAFLOW_LIVE_CLIENT_ID", "kruxiaflow-live")
 CLIENT_SECRET = os.environ.get(
@@ -66,6 +68,32 @@ def token(live_url: str) -> str:
                 f"No token from {live_url} after {STARTUP_SECONDS:.0f} s: {last}"
             )
         time.sleep(1)
+
+
+@pytest.fixture(scope="session")
+def dev_url() -> str:
+    """The insecure-dev server, once it answers; skipped if none is named."""
+    if not LIVE_DEV_URL:
+        pytest.skip("KRUXIAFLOW_LIVE_DEV_URL is not set: no insecure-dev server")
+    deadline = time.monotonic() + STARTUP_SECONDS
+    while True:
+        try:
+            # Any answer will do: the server is up
+            httpx.get(f"{LIVE_DEV_URL}/api/v1/workflows", timeout=5)
+            return LIVE_DEV_URL
+        except httpx.HTTPError as error:
+            if time.monotonic() > deadline:
+                pytest.fail(
+                    f"No answer from {LIVE_DEV_URL} after "
+                    f"{STARTUP_SECONDS:.0f} s: {type(error).__name__}: {error}"
+                )
+            time.sleep(1)
+
+
+@pytest.fixture
+def no_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No token in the environment, whatever the shell running the tests has."""
+    monkeypatch.delenv("KRUXIAFLOW_TOKEN", raising=False)
 
 
 @pytest.fixture

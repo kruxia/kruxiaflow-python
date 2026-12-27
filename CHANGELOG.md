@@ -117,6 +117,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   clients send no `Authorization` header instead of raising `ValueError`. If a
   server then answers 401, the `AuthenticationError` says no token was set. A
   `"${VAR}"` token whose variable is unset still raises `ValueError`.
+  The live tests run a second server in that mode (`KRUXIAFLOW_LIVE_DEV_URL`).
 
 ### Changed
 

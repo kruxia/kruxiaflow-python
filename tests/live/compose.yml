@@ -1,8 +1,13 @@
 # A Kruxia Flow server for the live tests (tests/live/conftest.py).
 #
 #   docker compose -f tests/live/compose.yml up -d
-#   KRUXIAFLOW_LIVE_URL=http://127.0.0.1:18080 uv run pytest tests/live --no-cov
+#   KRUXIAFLOW_LIVE_URL=http://127.0.0.1:18080 \
+#   KRUXIAFLOW_LIVE_DEV_URL=http://127.0.0.1:18081 \
+#     uv run pytest tests/live --no-cov
 #   docker compose -f tests/live/compose.yml down -v
+#
+# Two servers, each with a database of its own: `kruxiaflow` requires a token,
+# and `kruxiaflow-dev` runs as `kruxiaflow serve --insecure-dev` does.
 #
 # The image is pinned so that a server release cannot break the SDK's CI
 # unseen. To check the SDK against another version:
@@ -52,6 +57,47 @@ services:
       DATABASE_URL: postgres://kruxiaflow:kruxiaflow-live@postgres:5432/kruxiaflow
       KRUXIAFLOW_CLIENT_ID: kruxiaflow-live
       KRUXIAFLOW_CLIENT_SECRET: kruxiaflow-live-secret
+      KRUXIAFLOW_OAUTH_TOKEN_ISSUER: http://localhost:8080
+      KRUXIAFLOW_OAUTH_TOKEN_AUDIENCE: kruxiaflow-api
+      KRUXIAFLOW_OAUTH_RSA_PRIVATE_KEY_PEM_FILE: /secrets/private.pem
+      KRUXIAFLOW_OAUTH_RSA_PUBLIC_KEY_PEM_FILE: /secrets/public.pem
+    volumes:
+      - keys:/secrets:ro
+
+  postgres-dev:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_USER: kruxiaflow
+      POSTGRES_PASSWORD: kruxiaflow-live
+      POSTGRES_DB: kruxiaflow
+    command: ["postgres", "-c", "max_connections=300"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kruxiaflow"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  # As `kruxiaflow serve --insecure-dev`: a request with no token is accepted
+  kruxiaflow-dev:
+    image: ${KRUXIAFLOW_IMAGE:-kruxia/kruxiaflow:0.16.1}
+    depends_on:
+      postgres-dev:
+        condition: service_healthy
+      keygen:
+        condition: service_completed_successfully
+    command: ["serve", "--migrate", "--seed-client"]
+    ports:
+      # Loopback only: this server asks for no credentials
+      - "127.0.0.1:${KRUXIAFLOW_LIVE_DEV_PORT:-18081}:8080"
+    environment:
+      DATABASE_URL: postgres://kruxiaflow:kruxiaflow-live@postgres-dev:5432/kruxiaflow
+      KRUXIAFLOW_INSECURE_DEV: "true"
+      # The server listens on the container's address, which is not loopback
+      KRUXIAFLOW_INSECURE_DEV_ALLOW_NONLOOPBACK: "true"
+      # The server's own client, seeded for the worker it runs inside itself.
+      # No test uses it: that is the point of this server
+      KRUXIAFLOW_CLIENT_ID: kruxiaflow-dev-server
+      KRUXIAFLOW_CLIENT_SECRET: kruxiaflow-dev-server-secret
       KRUXIAFLOW_OAUTH_TOKEN_ISSUER: http://localhost:8080
       KRUXIAFLOW_OAUTH_TOKEN_AUDIENCE: kruxiaflow-api
       KRUXIAFLOW_OAUTH_RSA_PRIVATE_KEY_PEM_FILE: /secrets/private.pem

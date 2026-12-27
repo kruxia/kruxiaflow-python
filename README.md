@@ -421,7 +421,9 @@ against a real one, and are skipped unless `KRUXIAFLOW_LIVE_URL` is set:
 
 ```bash
 docker compose -f tests/live/compose.yml up -d
-KRUXIAFLOW_LIVE_URL=http://127.0.0.1:18080 uv run pytest tests/live --no-cov
+KRUXIAFLOW_LIVE_URL=http://127.0.0.1:18080 \
+KRUXIAFLOW_LIVE_DEV_URL=http://127.0.0.1:18081 \
+  uv run pytest tests/live --no-cov
 docker compose -f tests/live/compose.yml down -v
 ```
 
