@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import yaml
 from pydantic import (
+    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -87,6 +88,12 @@ BlockLiteralDumper.add_representer(str, str_representer)
 # =============================================================================
 
 
+# Every model of a definition refuses an argument it does not know, as the
+# server refuses a key it does not know. Without `extra="forbid"` a misspelled
+# argument (`paramters=`) would be dropped without a word.
+_STRICT = ConfigDict(validate_assignment=True, extra="forbid")
+
+
 class BackoffStrategy(str, Enum):
     """Retry backoff strategy."""
 
@@ -156,10 +163,15 @@ class ActivityOutputDefinition(BaseModel):
         ]
     """
 
-    model_config = ConfigDict(validate_assignment=True)
+    model_config = _STRICT
 
     name: str
-    output_type: OutputType = OutputType.VALUE
+    # `type` is the key in the definition the server reads, so it is accepted
+    # here as well: `{"name": "report", "type": "file"}`
+    output_type: OutputType = Field(
+        default=OutputType.VALUE,
+        validation_alias=AliasChoices("output_type", "type"),
+    )
 
     @classmethod
     def from_string(cls, name: str) -> ActivityOutputDefinition:
@@ -182,7 +194,7 @@ class ActivityOutputDefinition(BaseModel):
 class RetrySettings(BaseModel):
     """Retry policy configuration."""
 
-    model_config = ConfigDict(validate_assignment=True)
+    model_config = _STRICT
 
     max_attempts: int = 3
     strategy: BackoffStrategy = BackoffStrategy.EXPONENTIAL
@@ -216,7 +228,7 @@ class CacheSettings(BaseModel):
         ActivitySettings(cache=True)  # cache, with the server's default TTL
     """
 
-    model_config = ConfigDict(validate_assignment=True)
+    model_config = _STRICT
 
     enabled: bool = True
     ttl: int | None = Field(default=None, ge=0)
@@ -237,7 +249,7 @@ class CacheSettings(BaseModel):
 class BudgetSettings(BaseModel):
     """Cost budget configuration."""
 
-    model_config = ConfigDict(validate_assignment=True)
+    model_config = _STRICT
 
     limit: float
     action: BudgetAction = BudgetAction.ABORT
@@ -246,7 +258,7 @@ class BudgetSettings(BaseModel):
 class ActivitySettings(BaseModel):
     """Activity execution settings."""
 
-    model_config = ConfigDict(validate_assignment=True)
+    model_config = _STRICT
 
     timeout_seconds: int | None = None
     retry: RetrySettings | None = None
@@ -283,7 +295,7 @@ class SuccessSettings(BaseModel):
         WorkflowSettings(success=SuccessSettings(any_of=[best, fallback]))
     """
 
-    model_config = ConfigDict(validate_assignment=True)
+    model_config = _STRICT
 
     all_of: list[ActivityKey] | None = None
     any_of: list[ActivityKey] | None = None
@@ -327,7 +339,7 @@ class WorkflowSettings(BaseModel):
         )
     """
 
-    model_config = ConfigDict(validate_assignment=True)
+    model_config = _STRICT
 
     timeout: int | None = Field(default=None, ge=0)
     """Fail the workflow after this many seconds."""
@@ -385,7 +397,7 @@ class Dependency(BaseModel):
         Dependency.on(other_activity, other_activity["echo.ok"] == True)
     """
 
-    model_config = ConfigDict(validate_assignment=True)
+    model_config = _STRICT
 
     activity_key: ActivityKey
     conditions: list[str] = Field(default_factory=list)
@@ -437,7 +449,7 @@ class Activity(BaseModel):
         )
     """
 
-    model_config = ConfigDict(validate_assignment=True)
+    model_config = _STRICT
 
     key: ActivityKey
     worker: WorkerName = "std"
@@ -934,7 +946,7 @@ class Workflow(BaseModel):
         )
     """
 
-    model_config = ConfigDict(validate_assignment=True)
+    model_config = _STRICT
 
     name: str
     activities: list[Activity] = Field(default_factory=list)

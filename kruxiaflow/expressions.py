@@ -51,6 +51,7 @@ Example:
 
 from __future__ import annotations
 
+import warnings
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any
 
@@ -114,6 +115,28 @@ class Expression(ABC):
 # =============================================================================
 
 
+def _literal(value: Any) -> str:
+    """A Python value as the server's templates write it.
+
+    `none`, `true` and `false` are the server's words (`null` is not one), a
+    string is quoted, and lists and dicts are written item by item, so a
+    `None` or a `True` inside one is written the same way.
+    """
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return "none"
+    if isinstance(value, str):
+        escaped = value.replace("\\", "\\\\").replace("'", "\\'")
+        return f"'{escaped}'"
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_literal(item) for item in value) + "]"
+    if isinstance(value, dict):
+        items = (f"{_literal(str(k))}: {_literal(v)}" for k, v in value.items())
+        return "{" + ", ".join(items) + "}"
+    return str(value)
+
+
 class Literal(Expression):
     """A literal value in an expression.
 
@@ -130,15 +153,7 @@ class Literal(Expression):
 
     def _to_template(self) -> str:
         """Format the value for template syntax."""
-        if isinstance(self._value, bool):
-            return "true" if self._value else "false"
-        if self._value is None:
-            # The server's templates have `none`; `null` is not a word there
-            return "none"
-        if isinstance(self._value, str):
-            escaped = self._value.replace("'", "\\'")
-            return f"'{escaped}'"
-        return str(self._value)
+        return _literal(self._value)
 
     def __repr__(self) -> str:
         return f"Literal({self._value!r})"
@@ -173,9 +188,14 @@ class Input(Expression):
 
         Args:
             name: The input parameter name
-            type: Expected type (for documentation/validation)
-            required: Whether the input is required
-            default: Default value if not provided
+            type: Expected type. Describes the input in your code; it is not
+                sent to the server, which does not check it
+            required: Whether the input is required. Describes the input in
+                your code; the server does not refuse a start without it, and
+                an input that is not given reads as nothing
+            default: The value to use when the workflow is started without
+                this input. It is written into the reference, so the server
+                applies it. An input given as `null` is given: it stays `null`
             description: Human-readable description
         """
         self._name = name
@@ -200,7 +220,11 @@ class Input(Expression):
         return self._default
 
     def _to_template(self) -> str:
-        return f"INPUT.{self._name}"
+        if self._default is None:
+            return f"INPUT.{self._name}"
+        # The server's `default` filter applies when the input was not given.
+        # In parentheses, so that it reads the same inside a larger condition
+        return f"(INPUT.{self._name} | default({_literal(self._default)}))"
 
     def __repr__(self) -> str:
         return f"Input({self._name!r})"
@@ -264,19 +288,20 @@ class SecretRef(Expression):
 
 
 class EnvRef(Expression):
-    """Reference to an environment variable.
+    """Deprecated: a `${NAME}` reference, which the server does not replace.
 
-    Uses ${VAR} syntax instead of {{ }} for environment variables.
+    `EnvRef("NAME")` writes the text `${NAME}` into the definition. The
+    Kruxia Flow server resolves `{{ ... }}` templates (inputs, secrets,
+    workflow metadata and activity outputs) and nothing else, so an activity
+    receives `${NAME}` as it is written. Use one of these instead:
 
-    Example:
-        db_url = EnvRef("DATABASE_URL")
+    - `SecretRef("name")` for a value the server holds as a secret.
+    - `Input("name")` for a value given when the workflow is started.
+    - `os.environ["NAME"]` to put the variable's value, as it is where the
+      definition is built, into the definition.
 
-        query = Activity(
-            key="query",
-            worker="std",
-            activity_name="postgres_query",
-            parameters={"db_url": db_url},
-        )
+    Constructing one warns (`DeprecationWarning`). It will be removed in a
+    later release.
     """
 
     def __init__(self, name: str):
@@ -285,6 +310,16 @@ class EnvRef(Expression):
         Args:
             name: The environment variable name
         """
+        warnings.warn(
+            f"EnvRef({name!r}) writes '${{{name}}}' into the definition, and "
+            "the Kruxia Flow server does not replace it: the activity "
+            "receives that text. Use SecretRef(...) for a secret, Input(...) "
+            f"for a value given at start, or os.environ[{name!r}] for the "
+            "variable's value where the definition is built. EnvRef will be "
+            "removed in a later release.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         self._name = name
 
     @property
@@ -304,11 +339,16 @@ class EnvRef(Expression):
         return f"EnvRef({self._name!r})"
 
 
+# What the server provides as `{{WORKFLOW.<field>}}`
+WORKFLOW_FIELDS = ("id", "status")
+
+
 class _WorkflowMeta:
     """Accessor for workflow metadata fields.
 
-    Provides attribute access to workflow metadata: the server has `id` and
-    `status`.
+    The server provides the running workflow's `id` and its `status`. Any
+    other name is an `AttributeError` here: on the server it would read as
+    nothing, without an error.
 
     Example:
         from kruxiaflow.expressions import workflow
@@ -326,7 +366,15 @@ class _WorkflowMeta:
 
     def __getattr__(self, name: str) -> WorkflowRef:
         """Get a workflow metadata field."""
+        if name not in WORKFLOW_FIELDS:
+            raise AttributeError(
+                f"`workflow.{name}` is not workflow metadata the server provides. "
+                f"It provides: {', '.join(WORKFLOW_FIELDS)}"
+            )
         return WorkflowRef(name)
+
+    def __dir__(self) -> list[str]:
+        return list(WORKFLOW_FIELDS)
 
 
 class WorkflowRef(Expression):

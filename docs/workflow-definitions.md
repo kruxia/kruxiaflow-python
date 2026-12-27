@@ -229,7 +229,8 @@ from kruxiaflow import Input
 
 # References to the workflow's inputs
 user_id = Input("user_id")
-count = Input("count")
+# With a default, used when the workflow is started without this input
+count = Input("count", default=10)
 
 # Use in activity parameters
 fetch_user = Activity(
@@ -246,10 +247,15 @@ fetch_user = Activity(
 ```
 
 The inputs' values are given when the workflow is started
-(`client.start_workflow(name, inputs={...})`). The definition carries only the
-references: `Input`'s `type`, `required` and `default` arguments describe the
-input in your code and are not sent to the server, so an input that is not
-given resolves to nothing, not to `default`.
+(`client.start_workflow(name, inputs={...})`).
+
+- **`default`** is the value used when the workflow is started without the
+  input. It is written into the reference
+  (`{{(INPUT.count | default(10))}}`), and the server applies it. An input
+  given as `null` is given, and stays `null`.
+- **`type` and `required`** describe the input in your code. They are not sent
+  to the server, which does not check them: an input that is not given, and
+  has no default, resolves to nothing.
 
 ### Output References
 
@@ -331,7 +337,16 @@ log = Activity(
 )
 ```
 
-`workflow.id` and `workflow.status` are what the server provides.
+`workflow.id` and `workflow.status` are what the server provides. Any other
+name (`workflow.name`, say) is an `AttributeError`.
+
+### Environment Variables
+
+The server does not read environment variables into a definition. `EnvRef` is
+deprecated for that reason: it writes `${NAME}`, which an activity receives as
+that text. Use `SecretRef` for a value the server holds, `Input` for a value
+given at start, or `os.environ["NAME"]` to put the value, as it is where the
+definition is built, into the definition.
 
 ### Helper Functions
 
