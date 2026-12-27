@@ -74,8 +74,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `is_null(x)` is true when `x` is `null` or is not there, and
     `is_not_null(x)` is its opposite. Before, `is_null` was true only for a
     value that was not there, and `is_not_null` was true for `null`.
-
-
 - **The docs use the API the SDK has (#17).** The quick start, the workflow
   definitions guide, the README and the docstrings built workflows with
   chained `.with_*()` methods that were never written; the quick start's first
