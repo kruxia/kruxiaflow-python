@@ -95,7 +95,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   does not check them.
 - A `None`, `True` or `False` inside a list in a condition (`in_(x, [None])`)
   is written as the server's `none`, `true` or `false`.
-
 - **`deploy()` and `start_workflow()` call the server's routes (#16).** They
   called routes the server never had, so neither worked: `deploy` posted the
   definition to the route that starts a workflow (422), and `start_workflow`
@@ -113,6 +112,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Live tests** (`tests/live`, a `live` job in CI): the SDK against a real
   Kruxia Flow server, pinned to 0.16.1. They cover the client's calls, the
   settings and conditions the SDK writes, and deploying every example.
+- **The API clients work with a `kruxiaflow serve --insecure-dev` server** (#3).
+  A token is now optional: with no `api_token` and no `KRUXIAFLOW_TOKEN`, the
+  clients send no `Authorization` header instead of raising `ValueError`. If a
+  server then answers 401, the `AuthenticationError` says no token was set. A
+  `"${VAR}"` token whose variable is unset still raises `ValueError`.
 
 ### Changed
 
