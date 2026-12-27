@@ -372,6 +372,89 @@ class TestDefinitions:
         }
 
 
+class TestInputDefaults:
+    """A default is applied by the server when the input is not given (#20)."""
+
+    DEFAULTS = {
+        "count": 10,
+        "ratio": 0.5,
+        "name": "it's \\ anon",
+        "flag": False,
+        "tags": ["x", None, True],
+        "options": {"k": 1, "deep": {"a": [1, 2]}},
+    }
+
+    def run(self, client, ended, unique, **inputs) -> tuple[dict, dict]:
+        references = {
+            name: Input(name, default=default)
+            for name, default in self.DEFAULTS.items()
+        }
+        count = references["count"]
+        source = echo(
+            "source",
+            parameters={
+                **references,
+                "plain": Input("plain"),
+                "text": f"{count} items",
+            },
+            outputs=["echo"],
+        )
+        # A default inside a condition, on either side of an operator
+        at_default = echo(
+            "at_default",
+            depends_on=[Dependency.on(source, in_(count, [10, 99]))],
+        )
+        reached = echo(
+            "reached",
+            depends_on=[Dependency.on(source, source["echo.count"] >= count)],
+        )
+        definition = Workflow(
+            name=unique("defaults"), activities=[source, at_default, reached]
+        )
+        client.deploy(definition)
+        started = client.start_workflow(definition.name, inputs=inputs)
+        done = ended(started["workflow_id"])
+        assert done["status"] == "completed", done
+        output = client.get_activity_output(started["workflow_id"], "source")
+        return output["output"][0]["value"], statuses(done)
+
+    def test_nothing_given_takes_every_default_with_its_type(
+        self, client, ended, unique
+    ):
+        value, ran = self.run(client, ended, unique)
+
+        assert value == {**self.DEFAULTS, "plain": None, "text": "10 items"}
+        assert ran == {
+            "source": "completed",
+            "at_default": "completed",
+            "reached": "completed",
+        }
+
+    def test_what_is_given_is_used(self, client, ended, unique):
+        given = {
+            "count": 3,
+            "ratio": 2.5,
+            "name": "Ada",
+            "flag": True,
+            "tags": [],
+            "options": {},
+            "plain": 1,
+        }
+
+        value, ran = self.run(client, ended, unique, **given)
+
+        assert value == {**given, "text": "3 items"}
+        assert ran["at_default"] == "skipped"
+        assert ran["reached"] == "completed"
+
+    def test_an_input_given_as_null_stays_null(self, client, ended, unique):
+        value, _ = self.run(client, ended, unique, count=None, name=None)
+
+        assert value["count"] is None
+        assert value["name"] is None
+        assert value["ratio"] == 0.5
+
+
 def example_workflows() -> list[tuple[str, Workflow | str]]:
     """Every example: the workflows the `.py` files build, and the `.yaml` files."""
     found: list[tuple[str, Workflow | str]] = []
