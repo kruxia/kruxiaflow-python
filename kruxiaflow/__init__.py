@@ -68,6 +68,7 @@ from .client import (
     DeploymentError,
     KruxiaFlow,
     KruxiaFlowError,
+    WorkflowAlreadyEndedError,
     WorkflowNotFoundError,
 )
 from .expressions import (
@@ -113,6 +114,7 @@ from .models import (
     Activity,
     ActivityOutputDefinition,
     ActivitySettings,
+    ActivityStatus,
     BackoffStrategy,
     BudgetAction,
     BudgetSettings,
@@ -121,7 +123,9 @@ from .models import (
     OutputType,
     RetrySettings,
     ScriptActivity,
+    SuccessSettings,
     Workflow,
+    WorkflowSettings,
     script,
 )
 
@@ -135,6 +139,7 @@ __all__ = [
     "Activity",
     "ActivityOutputDefinition",
     "ActivitySettings",
+    "ActivityStatus",
     # Expression types
     "And",
     # Client
@@ -171,9 +176,12 @@ __all__ = [
     "RetrySettings",
     "ScriptActivity",
     "SecretRef",
+    "SuccessSettings",
     "Workflow",
+    "WorkflowAlreadyEndedError",
     "WorkflowNotFoundError",
     "WorkflowRef",
+    "WorkflowSettings",
     # Version
     "__version__",
     # Helper functions
