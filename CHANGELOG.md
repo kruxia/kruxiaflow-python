@@ -118,13 +118,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server then answers 401, the `AuthenticationError` says no token was set. A
   `"${VAR}"` token whose variable is unset still raises `ValueError`.
   The live tests run a second server in that mode (`KRUXIAFLOW_LIVE_DEV_URL`).
-- **Workers work with a `kruxiaflow serve --insecure-dev` server** (#4).
-  `KRUXIAFLOW_CLIENT_ID` and `KRUXIAFLOW_CLIENT_SECRET` (`WorkerConfig`'s
-  `client_id` and `client_secret`) are optional. With neither, the worker asks
-  for no token and sends no `Authorization` header; if the server then answers
-  401, the error names the two variables. Only one of the two is an error at
-  start. An empty variable counts as not set. The live tests run a worker
-  both ways.
 
 ### Changed
 

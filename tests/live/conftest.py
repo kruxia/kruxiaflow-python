@@ -90,12 +90,6 @@ def dev_url() -> str:
             time.sleep(1)
 
 
-@pytest.fixture(scope="session")
-def credentials() -> dict[str, str]:
-    """The client the server that requires authentication was seeded with."""
-    return {"client_id": CLIENT_ID, "client_secret": CLIENT_SECRET}
-
-
 @pytest.fixture
 def no_token(monkeypatch: pytest.MonkeyPatch) -> None:
     """No token in the environment, whatever the shell running the tests has."""
