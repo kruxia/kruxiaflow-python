@@ -55,10 +55,15 @@ Run with:
 
 ```bash
 export KRUXIAFLOW_API_URL=http://localhost:8080
+export KRUXIAFLOW_CLIENT_ID=my-worker
 export KRUXIAFLOW_CLIENT_SECRET=your_secret
 export KRUXIAFLOW_WORKER=my-python-worker
 python my_worker.py
 ```
+
+For a server started with `kruxiaflow serve --insecure-dev`, leave out
+`KRUXIAFLOW_CLIENT_ID` and `KRUXIAFLOW_CLIENT_SECRET`: see
+[Credentials](#credentials).
 
 ## Defining Activities
 
@@ -266,8 +271,8 @@ Configuration is loaded from environment variables:
 | Environment Variable                   | Description                  | Default                 |
 |----------------------------------------|------------------------------|-------------------------|
 | `KRUXIAFLOW_API_URL`                   | API server URL               | `http://localhost:8080` |
-| `KRUXIAFLOW_CLIENT_ID`                 | OAuth client ID              | (required)              |
-| `KRUXIAFLOW_CLIENT_SECRET`             | OAuth client secret          | (required)              |
+| `KRUXIAFLOW_CLIENT_ID`                 | OAuth client ID              | (none; see below)       |
+| `KRUXIAFLOW_CLIENT_SECRET`             | OAuth client secret          | (none; see below)       |
 | `KRUXIAFLOW_WORKER`                    | Worker type name             | `python`                |
 | `KRUXIAFLOW_WORKER_ID`                 | Unique worker instance ID    | Auto-generated          |
 | `KRUXIAFLOW_WORKER_POLL_INTERVAL`      | Poll interval (seconds)      | `0.1`                   |
@@ -276,6 +281,19 @@ Configuration is loaded from environment variables:
 | `KRUXIAFLOW_WORKER_HEARTBEAT_INTERVAL` | Heartbeat interval (seconds) | `30`                    |
 
 > **Note**: The Rust worker uses slightly different variable names for some settings. See the [Kruxia Flow main repository](https://github.com/kruxia/kruxiaflow) for details on alignment planned before v1.0.
+
+### Credentials
+
+`KRUXIAFLOW_CLIENT_ID` and `KRUXIAFLOW_CLIENT_SECRET` go together:
+
+- **Both set:** the worker gets a token with them and sends it with every
+  request. A server that requires authentication needs this.
+- **Neither set:** the worker asks for no token and sends no `Authorization`
+  header. This is for a server started with `kruxiaflow serve --insecure-dev`,
+  which accepts such requests and refuses credentials it does not know. A
+  server that requires authentication answers 401, and the worker logs an
+  error that names the two variables.
+- **Only one set:** an error when the worker starts.
 
 ### Programmatic Configuration
 

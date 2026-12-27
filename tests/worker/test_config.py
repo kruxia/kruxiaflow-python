@@ -67,13 +67,13 @@ class TestWorkerConfigRequiredFields:
         )
         assert config.worker == "py-std"
 
-    def test_client_id_is_required(self):
+    def test_a_secret_without_a_client_id_is_refused(self):
         with pytest.raises(ValidationError):
             WorkerConfig(
                 api_url="http://localhost:8080", worker="python", client_secret="test"
             )
 
-    def test_client_secret_is_required(self):
+    def test_a_client_id_without_a_secret_is_refused(self):
         with pytest.raises(ValidationError):
             WorkerConfig(
                 api_url="http://localhost:8080",
@@ -191,11 +191,11 @@ class TestWorkerConfigValidation:
         assert make_config(worker="worker_v2").worker == "worker_v2"
         assert make_config(worker="a1b2c3").worker == "a1b2c3"
 
-    def test_client_id_must_not_be_empty(self):
+    def test_an_empty_client_id_beside_a_secret_is_refused(self):
         with pytest.raises(ValidationError):
             make_config(client_id="")
 
-    def test_client_secret_must_not_be_empty(self):
+    def test_an_empty_secret_beside_a_client_id_is_refused(self):
         with pytest.raises(ValidationError):
             make_config(client_secret="")
 
@@ -262,7 +262,7 @@ class TestWorkerConfigFromEnvironment:
             config = WorkerConfig()
         assert config.worker == "py-std"
 
-    def test_raises_on_missing_client_id(self):
+    def test_raises_on_a_secret_without_a_client_id(self):
         env = {
             k: v for k, v in self.REQUIRED_ENV.items() if k != "KRUXIAFLOW_CLIENT_ID"
         }
@@ -272,7 +272,7 @@ class TestWorkerConfigFromEnvironment:
         ):
             WorkerConfig()
 
-    def test_raises_on_missing_client_secret(self):
+    def test_raises_on_a_client_id_without_a_secret(self):
         env = {
             k: v
             for k, v in self.REQUIRED_ENV.items()

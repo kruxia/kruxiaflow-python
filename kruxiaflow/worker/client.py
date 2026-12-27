@@ -16,7 +16,7 @@ import httpx
 from pydantic import BaseModel
 
 from ..types import ActivityKey, ActivityName, WorkerNameRequired
-from .errors import AuthenticationError
+from .errors import AuthenticationError, ConfigError
 
 if TYPE_CHECKING:
     from .storage import FileMetadata
@@ -38,18 +38,42 @@ class PendingActivity(BaseModel):
     """Signal data if activity was waiting for an external signal."""
 
 
+NO_CREDENTIALS_MESSAGE = (
+    "The server requires authentication and this worker has no credentials. "
+    "Set KRUXIAFLOW_CLIENT_ID and KRUXIAFLOW_CLIENT_SECRET (or pass client_id "
+    "and client_secret to WorkerConfig). A worker needs none only for a server "
+    "started with `kruxiaflow serve --insecure-dev`."
+)
+
+
 class WorkerApiClient:
     """
     HTTP client for Worker Activity APIs.
 
     Mirrors Rust WorkerApiClient for interface compatibility.
     Implements OAuth token management with automatic refresh on 401.
+
+    With no `client_id` and no `client_secret` it asks for no token and sends
+    no Authorization header, as a server started with
+    `kruxiaflow serve --insecure-dev` expects. A 401 is then an
+    `AuthenticationError` that names the two variables to set.
     """
 
-    def __init__(self, api_url: str, client_id: str, client_secret: str):
+    def __init__(
+        self,
+        api_url: str,
+        client_id: str | None = None,
+        client_secret: str | None = None,
+    ):
+        if bool(client_id) != bool(client_secret):
+            raise ConfigError(
+                "client_id and client_secret go together: give both, or neither "
+                "(for a server started with `kruxiaflow serve --insecure-dev`)."
+            )
         self._api_url = api_url.rstrip("/")
         self._client_id = client_id
         self._client_secret = client_secret
+        self._authenticates = bool(client_id)
         self._token: str | None = None
         self._lock = asyncio.Lock()
         self._http = httpx.AsyncClient(timeout=30.0)
@@ -91,6 +115,43 @@ class WorkerApiClient:
         async with self._lock:
             self._token = None
 
+    async def _auth_headers(self) -> dict[str, str]:
+        """The Authorization header, or none for a worker with no credentials."""
+        if not self._authenticates:
+            return {}
+        return {"Authorization": f"Bearer {await self._get_token()}"}
+
+    async def _send(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        **kwargs: Any,
+    ) -> httpx.Response:
+        """Send a request, with a token if the worker has credentials.
+
+        A 401 with a token is answered by getting a new token and sending the
+        request once more. A 401 with no credentials cannot be mended here.
+        """
+        response = await self._http.request(
+            method,
+            url,
+            headers={**(headers or {}), **await self._auth_headers()},
+            **kwargs,
+        )
+        if response.status_code != 401:
+            return response
+        if not self._authenticates:
+            raise AuthenticationError(NO_CREDENTIALS_MESSAGE)
+        await self._clear_token()
+        return await self._http.request(
+            method,
+            url,
+            headers={**(headers or {}), **await self._auth_headers()},
+            **kwargs,
+        )
+
     async def _request_with_retry(
         self,
         method: str,
@@ -98,27 +159,7 @@ class WorkerApiClient:
         json: dict | None = None,
     ) -> httpx.Response:
         """Make request with automatic token refresh on 401."""
-        token = await self._get_token()
-
-        response = await self._http.request(
-            method,
-            url,
-            headers={"Authorization": f"Bearer {token}"},
-            json=json,
-        )
-
-        # Handle 401 by refreshing token and retrying once
-        if response.status_code == 401:
-            await self._clear_token()
-            token = await self._get_token()
-            response = await self._http.request(
-                method,
-                url,
-                headers={"Authorization": f"Bearer {token}"},
-                json=json,
-            )
-
-        return response
+        return await self._send(method, url, json=json)
 
     async def poll_activities(
         self,
@@ -234,8 +275,6 @@ class WorkerApiClient:
         """
         from .storage import FileMetadata
 
-        token = await self._get_token()
-
         # Collect data into bytes for upload
         # Note: For very large files, we'd want true streaming, but httpx
         # doesn't easily support async iterators as request content
@@ -244,24 +283,13 @@ class WorkerApiClient:
             chunks.append(chunk)
         content = b"".join(chunks)
 
-        headers = {"Authorization": f"Bearer {token}"}
-        if content_type:
-            headers["Content-Type"] = content_type
-
         url = (
             f"{self._api_url}/api/v1/workflows/{workflow_id}"
             f"/activities/{activity_key}/files/{filename}"
         )
+        headers = {"Content-Type": content_type} if content_type else None
 
-        response = await self._http.post(url, headers=headers, content=content)
-
-        # Handle 401 by refreshing token and retrying once
-        if response.status_code == 401:
-            await self._clear_token()
-            token = await self._get_token()
-            headers["Authorization"] = f"Bearer {token}"
-            response = await self._http.post(url, headers=headers, content=content)
-
+        response = await self._send("POST", url, headers=headers, content=content)
         response.raise_for_status()
 
         # Parse response metadata
@@ -296,39 +324,27 @@ class WorkerApiClient:
         """
         from .storage.errors import FileNotFoundError
 
-        token = await self._get_token()
-
         url = (
             f"{self._api_url}/api/v1/workflows/{workflow_id}"
             f"/activities/{activity_key}/files/{filename}"
         )
 
-        async with self._http.stream(
-            "GET",
-            url,
-            headers={"Authorization": f"Bearer {token}"},
-        ) as response:
-            # Handle 401 by refreshing token and retrying
-            if response.status_code == 401:
-                await self._clear_token()
-                token = await self._get_token()
-                # Fall through to check status and retry below
+        # A 401 with a token is answered by a new token and one more attempt
+        for attempt in (1, 2):
+            async with self._http.stream(
+                "GET", url, headers=await self._auth_headers()
+            ) as response:
+                if response.status_code == 401:
+                    if not self._authenticates:
+                        raise AuthenticationError(NO_CREDENTIALS_MESSAGE)
+                    if attempt == 1:
+                        await self._clear_token()
+                        continue
 
-            if response.status_code == 404:
-                raise FileNotFoundError(f"{workflow_id}/{activity_key}/{filename}")
+                if response.status_code == 404:
+                    raise FileNotFoundError(f"{workflow_id}/{activity_key}/{filename}")
 
-            if response.status_code == 401:
-                # Retry with new token
-                async with self._http.stream(
-                    "GET",
-                    url,
-                    headers={"Authorization": f"Bearer {token}"},
-                ) as retry_response:
-                    retry_response.raise_for_status()
-                    async for chunk in retry_response.aiter_bytes(chunk_size=8192):
-                        yield chunk
+                response.raise_for_status()
+                async for chunk in response.aiter_bytes(chunk_size=8192):
+                    yield chunk
                 return
-
-            response.raise_for_status()
-            async for chunk in response.aiter_bytes(chunk_size=8192):
-                yield chunk
