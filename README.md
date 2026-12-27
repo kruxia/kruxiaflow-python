@@ -187,6 +187,44 @@ analyze = Activity(
 )
 ```
 
+### Workflow Settings and Fallbacks
+
+A workflow can carry settings of its own: `timeout`, `max_retries`, `budget`
+and `success`.
+
+A workflow fails at the moment its success can no longer be reached, and
+nothing is scheduled after that. Without `success`, the first activity to fail
+for good fails the workflow. With it, a step conditioned on a failure
+(`Activity.failed`) is a fallback, another way for the workflow to succeed:
+
+```python
+from kruxiaflow import Dependency, SuccessSettings, Workflow, WorkflowSettings
+
+fallback = Activity(
+    key="fallback",
+    worker="std",
+    activity_name="llm_prompt",
+    parameters={"model": "google/gemini-2.0-flash-lite", "prompt": "..."},
+    depends_on=[Dependency.on(best, best.failed)],
+)
+
+workflow = Workflow(
+    name="answer",
+    activities=[best, fallback],
+    settings=WorkflowSettings(
+        timeout=600,
+        # Either answer makes the workflow a success
+        success=SuccessSettings(any_of=[best, fallback]),
+    ),
+)
+```
+
+`Activity.failed` needs `settings.success`: a server from 0.15.0 refuses a
+definition that uses it without one. Nothing runs because a workflow failed,
+so a step that reports the failure does not belong in the workflow; read the
+workflow's status from the client. See
+[Workflow Definitions](docs/workflow-definitions.md#fallbacks-when-an-activity-fails).
+
 ### Expression System
 
 SQLAlchemy-style operators for conditional dependencies:

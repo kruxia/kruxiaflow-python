@@ -14,7 +14,15 @@ from textwrap import dedent
 from typing import TYPE_CHECKING, Any, cast
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    field_validator,
+    model_validator,
+)
 
 from .types import ActivityKey, WorkerName
 
@@ -93,6 +101,22 @@ class BudgetAction(str, Enum):
     CONTINUE = "continue"
 
 
+class ActivityStatus(str, Enum):
+    """The statuses the server gives an activity.
+
+    These are the values a condition can compare `{{ activity.status }}` with.
+    The server has no other status: a condition that names one (such as
+    `'succeeded'`) is false for every activity.
+    """
+
+    NOT_SCHEDULED = "not_scheduled"
+    PENDING = "pending"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+
+
 class OutputType(str, Enum):
     """Activity output type."""
 
@@ -162,19 +186,52 @@ class RetrySettings(BaseModel):
 
     max_attempts: int = 3
     strategy: BackoffStrategy = BackoffStrategy.EXPONENTIAL
-    base_seconds: float | None = None
+    base_seconds: int | None = Field(default=None, ge=0, le=2**64 - 1)
     factor: float | None = None
-    max_seconds: float | None = None
+    max_seconds: int | None = Field(default=None, ge=0, le=2**64 - 1)
+
+    @field_validator("base_seconds", "max_seconds", mode="wrap")
+    @classmethod
+    def validate_seconds(
+        cls, value: Any, handler: ValidatorFunctionWrapHandler
+    ) -> int | None:
+        try:
+            return handler(value)
+        except ValidationError as exc:
+            raise ValueError(
+                "The server counts whole seconds from 0 to 2**64 - 1"
+            ) from exc
 
 
 class CacheSettings(BaseModel):
-    """Cache configuration."""
+    """Cache configuration.
+
+    The server caches an activity's result under a key it works out itself,
+    from the activity's name and its resolved parameters. It is written to the
+    definition as the server reads it: `cache: true` and, when `ttl` is given,
+    `cache_ttl` in whole seconds.
+
+    Example:
+        ActivitySettings(cache=CacheSettings(ttl=3600))  # cache for an hour
+        ActivitySettings(cache=True)  # cache, with the server's default TTL
+    """
 
     model_config = ConfigDict(validate_assignment=True)
 
     enabled: bool = True
-    ttl: int
-    key: str | None = None
+    ttl: int | None = Field(default=None, ge=0)
+    key: None = None
+
+    @field_validator("key", mode="before")
+    @classmethod
+    def refuse_key(cls, value: Any) -> None:
+        """The server has no setting for the cache key."""
+        if value is not None:
+            raise ValueError(
+                "The cache key cannot be set: the server works it out from the "
+                "activity's name and its resolved parameters. Leave `key` out"
+            )
+        return
 
 
 class BudgetSettings(BaseModel):
@@ -193,12 +250,114 @@ class ActivitySettings(BaseModel):
 
     timeout_seconds: int | None = None
     retry: RetrySettings | None = None
-    cache: CacheSettings | None = None
+    cache: CacheSettings | bool | None = None
     budget: BudgetSettings | None = None
     delay: str | None = None
     scheduled_for: str | None = None
+    # The server reads these two on the activity itself, beside `settings`, and
+    # that is where they are written. `Activity(streaming=..., iteration_scoped=...)`
+    # sets them there directly; these fields are kept for code that already
+    # sets them here.
     streaming: bool | None = None
     iteration_scoped: bool | None = None
+
+
+class SuccessSettings(BaseModel):
+    """Which activities' completion makes the workflow a success.
+
+    A workflow fails at the moment its success can no longer be reached, and
+    from then on nothing is scheduled.
+
+    - Without this setting, success is that no activity failed: the first
+      activity to fail for good fails the workflow.
+    - With it, the failure of an activity it does not name is not the
+      workflow's failure. The workflow carries on, and a step conditioned on
+      that failure (`Activity.failed`) is a way for it still to succeed. The
+      workflow fails when an activity `all_of` names, or every activity
+      `any_of` names, has failed or been skipped.
+
+    Give `all_of`, `any_of` or both, each a list of activities or their keys.
+
+    Example:
+        # Either model's answer will do
+        WorkflowSettings(success=SuccessSettings(any_of=[best, fallback]))
+    """
+
+    model_config = ConfigDict(validate_assignment=True)
+
+    all_of: list[ActivityKey] | None = None
+    any_of: list[ActivityKey] | None = None
+
+    @field_validator("all_of", "any_of", mode="before")
+    @classmethod
+    def activities_to_keys(cls, value: Any) -> Any:
+        """Accept `Activity` instances where a key is expected."""
+        if isinstance(value, (list, tuple)):
+            return [item.key if isinstance(item, Activity) else item for item in value]
+        return value
+
+    @model_validator(mode="after")
+    def names_at_least_one_activity(self) -> SuccessSettings:
+        """The checks the server makes on `success` itself."""
+        if self.all_of is None and self.any_of is None:
+            raise ValueError(
+                "`success` names the activities whose completion makes the "
+                "workflow a success: give `all_of`, `any_of` or both"
+            )
+        for name, keys in (("all_of", self.all_of), ("any_of", self.any_of)):
+            if keys is not None and not keys:
+                raise ValueError(
+                    f"`{name}` must name at least one activity; leave it out otherwise"
+                )
+        return self
+
+
+class WorkflowSettings(BaseModel):
+    """Workflow-level settings.
+
+    Example:
+        Workflow(
+            name="answer",
+            activities=[best, fallback, deliver],
+            settings=WorkflowSettings(
+                timeout=600,
+                budget=BudgetSettings(limit=2.00),
+                success=SuccessSettings(all_of=[deliver]),
+            ),
+        )
+    """
+
+    model_config = ConfigDict(validate_assignment=True)
+
+    timeout: int | None = Field(default=None, ge=0)
+    """Fail the workflow after this many seconds."""
+    max_retries: int | None = Field(default=None, ge=0)
+    """Retries for an activity that has no `retry` of its own; 0 is one try."""
+    budget: BudgetSettings | None = None
+    """The workflow's cost limit."""
+    success: SuccessSettings | None = None
+    """Which activities' completion makes the workflow a success."""
+
+    def to_dict(self) -> dict[str, Any]:
+        """The settings as the server reads them; empty if none is set."""
+        result: dict[str, Any] = {}
+        if self.timeout is not None:
+            result["timeout"] = self.timeout
+        if self.max_retries is not None:
+            result["max_retries"] = self.max_retries
+        if self.budget is not None:
+            result["budget"] = {
+                "limit": self.budget.limit,
+                "action": self.budget.action.value,
+            }
+        if self.success is not None:
+            success: dict[str, list[str]] = {}
+            if self.success.all_of is not None:
+                success["all_of"] = list(self.success.all_of)
+            if self.success.any_of is not None:
+                success["any_of"] = list(self.success.any_of)
+            result["success"] = success
+        return result
 
 
 # =============================================================================
@@ -284,6 +443,10 @@ class Activity(BaseModel):
     settings: ActivitySettings = Field(default_factory=ActivitySettings)
     depends_on: list[str | Dependency] = Field(default_factory=list)
     outputs: list[ActivityOutputDefinition] = Field(default_factory=list)
+    streaming: bool | None = None
+    """Stream the activity's output as it is produced."""
+    iteration_scoped: bool | None = None
+    """Keep the activity's outputs per loop iteration."""
 
     @field_validator("parameters", mode="before")
     @classmethod
@@ -377,23 +540,44 @@ class Activity(BaseModel):
     def failed(self) -> str:
         """Condition expression for activity failure.
 
-        Use in Dependency to run an activity only if this one failed.
+        Use in a Dependency for a fallback: a step that runs when this one
+        failed, so that the workflow can still succeed.
+
+        It needs `settings.success` on the workflow. Without that setting an
+        activity's failure fails the workflow at once and nothing more is
+        scheduled, so the fallback could never run, and the server (0.15.0
+        and later) refuses the definition when it is deployed. With it, the
+        failure of an activity the setting does not need is not the
+        workflow's failure.
+
+        Nothing runs because a workflow failed. A step that records or
+        announces the failure does not belong here: the caller reads the
+        workflow's status and acts on it.
 
         Example:
-            handle_error = Activity(
-                key="handle_error",
+            fallback = Activity(
+                key="fallback",
                 worker="std",
-                activity_name="http_request",
-                depends_on=[Dependency.on(process, process.failed)],
+                activity_name="llm_prompt",
+                depends_on=[Dependency.on(best, best.failed)],
+            )
+            workflow = Workflow(
+                name="answer",
+                activities=[best, fallback],
+                # Either answer makes the workflow a success
+                settings=WorkflowSettings(
+                    success=SuccessSettings(any_of=[best, fallback])
+                ),
             )
         """
-        return f"{{{{ {self.key}.status == 'failed' }}}}"
+        return self.status_is(ActivityStatus.FAILED)
 
     @property
     def succeeded(self) -> str:
         """Condition expression for activity success.
 
-        Use in Dependency to run an activity only if this one succeeded.
+        Use in Dependency to run an activity only if this one succeeded. The
+        server's name for that status is `completed`.
 
         Example:
             next_step = Activity(
@@ -403,7 +587,39 @@ class Activity(BaseModel):
                 depends_on=[Dependency.on(process, process.succeeded)],
             )
         """
-        return f"{{{{ {self.key}.status == 'succeeded' }}}}"
+        return self.status_is(ActivityStatus.COMPLETED)
+
+    def status_is(self, status: ActivityStatus | str) -> str:
+        """Condition expression that holds when this activity has `status`.
+
+        Args:
+            status: One of the server's activity statuses (`ActivityStatus`,
+                or its name as a string)
+
+        Returns:
+            Condition expression for use in a `Dependency`
+
+        Raises:
+            ValueError: If the server has no such status, since the condition
+                would never hold
+
+        Example:
+            cleanup = Activity(
+                key="cleanup",
+                worker="std",
+                activity_name="http_request",
+                depends_on=[Dependency.on(upload, upload.status_is("skipped"))],
+            )
+        """
+        try:
+            known = ActivityStatus(status)
+        except ValueError:
+            names = ", ".join(s.value for s in ActivityStatus)
+            raise ValueError(
+                f"'{status}' is not an activity status. The server's activity "
+                f"statuses are: {names}"
+            ) from None
+        return f"{{{{ {self.key}.status == '{known.value}' }}}}"
 
     # -------------------------------------------------------------------------
     # Serialization
@@ -446,14 +662,13 @@ class Activity(BaseModel):
             if self.settings.retry.max_seconds is not None:
                 retry_dict["max_seconds"] = self.settings.retry.max_seconds
             settings_dict["retry"] = retry_dict
-        if self.settings.cache is not None:
-            cache_dict: dict[str, Any] = {
-                "enabled": self.settings.cache.enabled,
-                "ttl": self.settings.cache.ttl,
-            }
-            if self.settings.cache.key is not None:
-                cache_dict["key"] = self.settings.cache.key
-            settings_dict["cache"] = cache_dict
+        cache = self.settings.cache
+        if isinstance(cache, bool):
+            settings_dict["cache"] = cache
+        elif cache is not None:
+            settings_dict["cache"] = cache.enabled
+            if cache.ttl is not None:
+                settings_dict["cache_ttl"] = cache.ttl
         if self.settings.budget is not None:
             settings_dict["budget"] = {
                 "limit": self.settings.budget.limit,
@@ -463,13 +678,17 @@ class Activity(BaseModel):
             settings_dict["delay"] = self.settings.delay
         if self.settings.scheduled_for is not None:
             settings_dict["scheduled_for"] = self.settings.scheduled_for
-        if self.settings.streaming is not None:
-            settings_dict["streaming"] = self.settings.streaming
-        if self.settings.iteration_scoped is not None:
-            settings_dict["iteration_scoped"] = self.settings.iteration_scoped
 
         if settings_dict:
             result["settings"] = settings_dict
+
+        # The server reads these on the activity itself, not under `settings`
+        iteration_scoped = self._activity_level("iteration_scoped")
+        if iteration_scoped is not None:
+            result["iteration_scoped"] = iteration_scoped
+        streaming = self._activity_level("streaming")
+        if streaming is not None:
+            result["streaming"] = streaming
 
         # Add dependencies
         if self.depends_on:
@@ -507,6 +726,21 @@ class Activity(BaseModel):
             result["outputs"] = outputs_list
 
         return result
+
+    def _activity_level(self, name: str) -> bool | None:
+        """Value of a flag that can be given on the activity or in its settings.
+
+        Raises:
+            ValueError: If both are given and they differ
+        """
+        own: bool | None = getattr(self, name)
+        from_settings: bool | None = getattr(self.settings, name)
+        if own is not None and from_settings is not None and own != from_settings:
+            raise ValueError(
+                f"Activity '{self.key}' has {name}={own} and "
+                f"settings.{name}={from_settings}. Set it once, on the activity"
+            )
+        return own if own is not None else from_settings
 
     def __str__(self) -> str:
         """Return YAML representation of the activity.
@@ -688,25 +922,65 @@ class Workflow(BaseModel):
             name="my_workflow",
             activities=[activity1, activity2],
         )
+
+        # With workflow-level settings
+        workflow = Workflow(
+            name="my_workflow",
+            activities=[activity1, activity2],
+            settings=WorkflowSettings(timeout=600, max_retries=2),
+        )
     """
 
     model_config = ConfigDict(validate_assignment=True)
 
     name: str
     activities: list[Activity] = Field(default_factory=list)
+    settings: WorkflowSettings = Field(default_factory=WorkflowSettings)
 
     # -------------------------------------------------------------------------
     # Serialization
     # -------------------------------------------------------------------------
 
     def to_dict(self) -> dict[str, Any]:
-        """Convert to YAML-compatible dictionary format."""
-        result: dict[str, Any] = {
-            "name": self.name,
-            "activities": [activity.to_dict() for activity in self.activities],
-        }
+        """Convert to YAML-compatible dictionary format.
+
+        Raises:
+            ValueError: If `settings.success` names something that is not an
+                activity of this workflow
+        """
+        result: dict[str, Any] = {"name": self.name}
+
+        # Nothing is written when no setting is given
+        settings = self.settings.to_dict()
+        if settings:
+            self._check_success()
+            result["settings"] = settings
+
+        result["activities"] = [activity.to_dict() for activity in self.activities]
 
         return result
+
+    def _check_success(self) -> None:
+        """Every name in `settings.success` is an activity of this workflow.
+
+        The server makes the same check when the definition is deployed. It is
+        made here when the definition is written, and not when the workflow is
+        constructed, because activities can be added afterwards.
+        """
+        success = self.settings.success
+        if success is None:
+            return
+        keys = {activity.key for activity in self.activities}
+        for name, named in (("all_of", success.all_of), ("any_of", success.any_of)):
+            unknown = [key for key in named or [] if key not in keys]
+            if unknown:
+                listed = ", ".join(f"`{key}`" for key in unknown)
+                raise ValueError(
+                    f"settings.success.{name} of workflow '{self.name}' names "
+                    f"{listed}, which {'is' if len(unknown) == 1 else 'are'} not "
+                    f"{'an activity' if len(unknown) == 1 else 'activities'} of "
+                    "this workflow"
+                )
 
     def to_yaml(self) -> str:
         """Serialize to YAML format with optional module docstring as header comment."""
