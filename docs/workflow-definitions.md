@@ -447,9 +447,25 @@ status = client.get_workflow(instance["workflow_id"])
 # Get output
 output = client.get_workflow_output(instance["workflow_id"])
 
-# Cancel
+# Cancel (server 0.13.0 and later)
 client.cancel_workflow(instance["workflow_id"])
 ```
+
+`cancel_workflow` ends a workflow that has not ended, with the status
+`cancelled`. The server accepts the request and applies it in order with the
+workflow's other events, normally within milliseconds, so read the status with
+`get_workflow` to see it. Nothing more is scheduled; activities a worker is
+already running finish and are recorded.
+
+| The workflow              | `cancel_workflow`                                       |
+|---------------------------|---------------------------------------------------------|
+| Has not ended             | Returns; the workflow becomes `cancelled`               |
+| Is already cancelled      | Returns                                                 |
+| Has completed or failed   | Raises `WorkflowAlreadyEndedError`                      |
+| Does not exist            | Raises `WorkflowNotFoundError`                          |
+
+A server before 0.13.0 has no cancel operation: it answers 404, which the
+client reports as `WorkflowNotFoundError`.
 
 ### Async Client
 

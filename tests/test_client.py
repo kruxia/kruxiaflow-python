@@ -13,6 +13,7 @@ from kruxiaflow.client import (
     DeploymentError,
     KruxiaFlow,
     KruxiaFlowError,
+    WorkflowAlreadyEndedError,
     WorkflowNotFoundError,
 )
 
@@ -549,6 +550,88 @@ class TestKruxiaFlowCancelWorkflow:
         ) as client:
             client.cancel_workflow("wf-123")  # Should not raise
 
+    @pytest.mark.parametrize(
+        ("status_code", "outcome"),
+        [(202, "requested"), (200, "already_cancelled")],
+    )
+    def test_cancel_workflow_as_the_server_answers(
+        self, httpx_mock: HTTPXMock, status_code, outcome
+    ):
+        """202 when the cancellation is accepted, 200 when already cancelled."""
+        httpx_mock.add_response(
+            method="POST",
+            url="http://localhost:8080/api/v1/workflows/wf-123/cancel",
+            status_code=status_code,
+            json={"workflow_id": "wf-123", "outcome": outcome, "message": "..."},
+        )
+
+        with KruxiaFlow(
+            api_url="http://localhost:8080",
+            api_token="token",
+        ) as client:
+            assert client.cancel_workflow("wf-123") is None
+
+        request = httpx_mock.get_request()
+        assert request.method == "POST"
+        assert request.url.path == "/api/v1/workflows/wf-123/cancel"
+
+    def test_cancel_workflow_already_ended(self, httpx_mock: HTTPXMock):
+        """409: the workflow completed or failed, and says so by name."""
+        message = (
+            "Conflict: Workflow 'wf-123' has already completed and cannot be cancelled"
+        )
+        httpx_mock.add_response(
+            method="POST",
+            url="http://localhost:8080/api/v1/workflows/wf-123/cancel",
+            status_code=409,
+            json={"error": {"code": "CONFLICT", "message": message}},
+        )
+
+        with (
+            KruxiaFlow(
+                api_url="http://localhost:8080",
+                api_token="token",
+            ) as client,
+            pytest.raises(WorkflowAlreadyEndedError) as raised,
+        ):
+            client.cancel_workflow("wf-123")
+
+        assert str(raised.value) == message
+        # Code that catches the base error keeps working
+        assert isinstance(raised.value, KruxiaFlowError)
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"content": b"not json"},
+            {"json": {"error": "conflict"}},
+            {"json": {"error": {"code": "CONFLICT"}}},
+            {"json": {"error": {"message": ""}}},
+            {"json": ["conflict"]},
+        ],
+    )
+    def test_cancel_workflow_already_ended_without_a_reason(
+        self, httpx_mock: HTTPXMock, body
+    ):
+        httpx_mock.add_response(
+            method="POST",
+            url="http://localhost:8080/api/v1/workflows/wf-123/cancel",
+            status_code=409,
+            **body,
+        )
+
+        with (
+            KruxiaFlow(
+                api_url="http://localhost:8080",
+                api_token="token",
+            ) as client,
+            pytest.raises(
+                WorkflowAlreadyEndedError,
+                match="Workflow 'wf-123' has already completed or failed",
+            ),
+        ):
+            client.cancel_workflow("wf-123")
+
     def test_cancel_workflow_not_found(self, httpx_mock: HTTPXMock):
         httpx_mock.add_response(
             method="POST",
@@ -932,6 +1015,48 @@ class TestAsyncKruxiaFlowCancelWorkflow:
             api_token="token",
         ) as client:
             await client.cancel_workflow("wf-123")  # Should not raise
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("status_code", "outcome"),
+        [(202, "requested"), (200, "already_cancelled")],
+    )
+    async def test_cancel_workflow_as_the_server_answers(
+        self, httpx_mock: HTTPXMock, status_code, outcome
+    ):
+        httpx_mock.add_response(
+            method="POST",
+            url="http://localhost:8080/api/v1/workflows/wf-123/cancel",
+            status_code=status_code,
+            json={"workflow_id": "wf-123", "outcome": outcome, "message": "..."},
+        )
+
+        async with AsyncKruxiaFlow(
+            api_url="http://localhost:8080",
+            api_token="token",
+        ) as client:
+            assert await client.cancel_workflow("wf-123") is None
+
+    @pytest.mark.asyncio
+    async def test_cancel_workflow_already_ended(self, httpx_mock: HTTPXMock):
+        message = (
+            "Conflict: Workflow 'wf-123' has already failed and cannot be cancelled"
+        )
+        httpx_mock.add_response(
+            method="POST",
+            url="http://localhost:8080/api/v1/workflows/wf-123/cancel",
+            status_code=409,
+            json={"error": {"code": "CONFLICT", "message": message}},
+        )
+
+        async with AsyncKruxiaFlow(
+            api_url="http://localhost:8080",
+            api_token="token",
+        ) as client:
+            with pytest.raises(WorkflowAlreadyEndedError) as raised:
+                await client.cancel_workflow("wf-123")
+
+        assert str(raised.value) == message
 
     @pytest.mark.asyncio
     async def test_cancel_workflow_not_found(self, httpx_mock: HTTPXMock):
