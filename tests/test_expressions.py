@@ -293,19 +293,23 @@ class TestEnvRef:
     """Tests for EnvRef expression class."""
 
     def test_env_ref_creation(self):
-        env = EnvRef("DATABASE_URL")
+        with pytest.warns(DeprecationWarning):
+            env = EnvRef("DATABASE_URL")
         assert env.name == "DATABASE_URL"
 
     def test_env_ref_str(self):
-        env = EnvRef("DATABASE_URL")
+        with pytest.warns(DeprecationWarning):
+            env = EnvRef("DATABASE_URL")
         assert str(env) == "${DATABASE_URL}"
 
     def test_env_ref_repr(self):
-        env = EnvRef("DATABASE_URL")
+        with pytest.warns(DeprecationWarning):
+            env = EnvRef("DATABASE_URL")
         assert repr(env) == "EnvRef('DATABASE_URL')"
 
     def test_env_ref_format(self):
-        env = EnvRef("DATABASE_URL")
+        with pytest.warns(DeprecationWarning):
+            env = EnvRef("DATABASE_URL")
         result = f"URL: {env}"
         assert result == "URL: ${DATABASE_URL}"
 
@@ -345,7 +349,8 @@ class TestExpressionInParameters:
         assert "{{SECRET.api_key}}" in activity.parameters["headers"]["Authorization"]
 
     def test_env_ref_in_params(self):
-        env = EnvRef("DATABASE_URL")
+        with pytest.warns(DeprecationWarning):
+            env = EnvRef("DATABASE_URL")
         activity = Activity(
             key="query",
             worker="std",
@@ -436,9 +441,9 @@ class TestWorkflowRef:
         assert isinstance(ref, WorkflowRef)
         assert str(ref) == "{{WORKFLOW.id}}"
 
-    def test_workflow_name(self):
-        ref = workflow.name
-        assert str(ref) == "{{WORKFLOW.name}}"
+    def test_workflow_status(self):
+        ref = workflow.status
+        assert str(ref) == "{{WORKFLOW.status}}"
 
     def test_workflow_ref_in_params(self):
         activity = Activity(
@@ -447,11 +452,11 @@ class TestWorkflowRef:
             activity_name="echo",
             parameters={
                 "workflow_id": workflow.id,
-                "workflow_name": workflow.name,
+                "workflow_status": workflow.status,
             },
         )
         assert activity.parameters["workflow_id"] == "{{WORKFLOW.id}}"
-        assert activity.parameters["workflow_name"] == "{{WORKFLOW.name}}"
+        assert activity.parameters["workflow_status"] == "{{WORKFLOW.status}}"
 
 
 class TestHelperFunctions:
@@ -609,8 +614,8 @@ class TestWorkflowRefProperties:
 
     def test_workflow_ref_repr(self):
         """Test WorkflowRef __repr__."""
-        ref = workflow.name
-        assert repr(ref) == "WorkflowRef('name')"
+        ref = workflow.status
+        assert repr(ref) == "WorkflowRef('status')"
 
 
 class TestExpressionRepr:
@@ -702,7 +707,8 @@ class TestEnvRefToTemplate:
 
     def test_env_ref_to_template(self):
         """Test EnvRef._to_template() returns just the name."""
-        env = EnvRef("DATABASE_URL")
+        with pytest.warns(DeprecationWarning):
+            env = EnvRef("DATABASE_URL")
         # _to_template is called internally but returns just the name
         # The __str__ method wraps it differently
         assert env._to_template() == "DATABASE_URL"

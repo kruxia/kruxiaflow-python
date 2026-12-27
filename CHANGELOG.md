@@ -88,6 +88,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   order, every workflow and activity they build is checked against the
   server's shape, and no doc or docstring may call a `.with_*()` method that
   no SDK class has.
+- **`Input(..., default=...)` has an effect (#20).** The default is written
+  into the reference, `{{(INPUT.count | default(10))}}`, and the server
+  applies it when the workflow is started without that input. It was not sent
+  at all. `type` and `required` remain descriptions in your code; the server
+  does not check them.
+- A `None`, `True` or `False` inside a list in a condition (`in_(x, [None])`)
+  is written as the server's `none`, `true` or `false`.
 
 - **`deploy()` and `start_workflow()` call the server's routes (#16).** They
   called routes the server never had, so neither worked: `deploy` posted the
@@ -109,6 +116,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Arguments a model does not know are refused (#20).** `Activity`,
+  `Workflow`, `Dependency` and the settings models raise a `ValidationError`
+  for an unknown argument. A misspelled one (`paramters=`,
+  `RetrySettings(attempts=3)`) was dropped without a word, and the definition
+  was deployed without it. **This breaks code that passes such an argument**:
+  remove it, or correct its name. An output's type may be given under the
+  server's key: `{"name": "report", "type": "file"}`.
+- **`workflow.<name>` is an `AttributeError` unless the server provides it
+  (#20).** It provides `workflow.id` and `workflow.status`. Any other name,
+  such as `workflow.name`, was written as a reference that reads as nothing.
+- **`EnvRef` is deprecated (#20).** It writes `${NAME}`, which the server does
+  not replace, so the activity receives that text. Constructing one warns
+  (`DeprecationWarning`) and names what to use: `SecretRef`, `Input`, or
+  `os.environ`.
 - Package version is now derived from the git tag via `hatch-vcs`;
   `pyproject.toml` no longer contains a version field, making tag–package
   drift (as in 0.4.1) structurally impossible. Cutting a release is now just
