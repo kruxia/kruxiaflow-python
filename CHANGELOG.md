@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A `Workflow` takes settings (#10).** `Workflow(settings=WorkflowSettings(...))`
+  writes the server's workflow-level `settings`: `timeout`, `max_retries`,
+  `budget` and `success` (`SuccessSettings`, with `all_of` and `any_of`, each a
+  list of activities or keys). Nothing is written when none is set. `success`
+  is checked as the server checks it: it names at least one activity, a list
+  that is given is not empty, and every name is an activity of the workflow.
+- **`Activity.failed` is documented as a fallback.** Since server 0.15.0 a
+  workflow fails when its success can no longer be reached, and a dependency
+  on a failure is refused at deployment unless `settings.success` makes the
+  workflow able to carry on. Before this release the SDK had no way to write
+  that setting, so every workflow that used `Activity.failed` was refused by
+  such a server. The docstring, the README and
+  `docs/workflow-definitions.md` now show the two together, and say that
+  nothing runs because a workflow failed.
+
 ### Fixed
 
 - **`iteration_scoped`, `streaming` and `cache` are written where the server
