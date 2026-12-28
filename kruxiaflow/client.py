@@ -1,7 +1,7 @@
 """API client for Kruxia Flow server."""
 
 import os
-from collections.abc import Generator
+from collections.abc import AsyncGenerator, Generator
 from typing import Any
 
 import httpx
@@ -98,13 +98,18 @@ class _ClientCredentials(httpx.Auth):
     answers 401, a new token is requested and the request is sent once more.
     A token given at the start is the one tried first.
 
-    httpx drives `auth_flow` for both the sync and the async client, so both
-    sign in the same way. Requests made at the same time before the first
-    token arrives may each sign in; every token they get is a good one.
-    """
+    The sign-in is sent on a connection of its own, never on one the client
+    has used. A server may close the connection it answered 401 on without
+    saying so (the Kruxia Flow server does, when it refuses a request before
+    the request's body has arrived), and a sign-in sent on that connection
+    gets no answer. By the time the sign-in has been answered, the client's
+    own connections show that the server closed them, and the request that
+    was refused is sent again on one that is open.
 
-    # The token is read from the body of the sign-in response
-    requires_response_body = True
+    The sync and the async flow are the same but for how they wait. Requests
+    made at the same time before the first token arrives may each sign in;
+    every token they get is a good one.
+    """
 
     def __init__(
         self,
@@ -118,38 +123,64 @@ class _ClientCredentials(httpx.Auth):
         self._client_secret = client_secret
         self._token = token
 
-    def auth_flow(
+    def sync_auth_flow(
         self, request: httpx.Request
     ) -> Generator[httpx.Request, httpx.Response, None]:
         token = self._token
         if token is None:
-            token = yield from self._sign_in(request)
+            token = self._sign_in(request)
         request.headers["Authorization"] = f"Bearer {token}"
         response = yield request
 
         if response.status_code == 401:
             # Unless another request has renewed the token in the meantime
             if self._token == token:
-                yield from self._sign_in(request)
+                self._sign_in(request)
             request.headers["Authorization"] = f"Bearer {self._token}"
             yield request
 
-    def _sign_in(
+    async def async_auth_flow(
         self, request: httpx.Request
-    ) -> Generator[httpx.Request, httpx.Response, str]:
+    ) -> AsyncGenerator[httpx.Request, httpx.Response]:
+        token = self._token
+        if token is None:
+            token = await self._asign_in(request)
+        request.headers["Authorization"] = f"Bearer {token}"
+        response = yield request
+
+        if response.status_code == 401:
+            # Unless another request has renewed the token in the meantime
+            if self._token == token:
+                await self._asign_in(request)
+            request.headers["Authorization"] = f"Bearer {self._token}"
+            yield request
+
+    def _sign_in(self, request: httpx.Request) -> str:
         """Request a token with the client id and secret, and keep it."""
-        # A request built here has no timeout unless it is given the caller's
+        with httpx.Client() as client:
+            response = client.post(self._token_url, **self._sign_in_args(request))
+        return self._keep_token(response)
+
+    async def _asign_in(self, request: httpx.Request) -> str:
+        """Request a token with the client id and secret, and keep it."""
+        async with httpx.AsyncClient() as client:
+            response = await client.post(self._token_url, **self._sign_in_args(request))
+        return self._keep_token(response)
+
+    def _sign_in_args(self, request: httpx.Request) -> dict[str, Any]:
+        """The body of a sign-in, and the timeout of the request it is for."""
         timeout = request.extensions.get("timeout")
-        response = yield httpx.Request(
-            "POST",
-            self._token_url,
-            json={
+        return {
+            "json": {
                 "grant_type": "client_credentials",
                 "client_id": self._client_id,
                 "client_secret": self._client_secret,
             },
-            extensions={"timeout": timeout} if timeout else None,
-        )
+            "extensions": {"timeout": timeout} if timeout else None,
+        }
+
+    def _keep_token(self, response: httpx.Response) -> str:
+        """The token in the server's answer to a sign-in, kept for later."""
         if response.status_code in (400, 401):
             reason = _server_message(response)
             raise AuthenticationError(

@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     made.
   - An id or secret the server refuses raises an `AuthenticationError` that
     says so and names the client id.
+  - The sign-in is sent on a connection of its own. The server may close the
+    connection it answered 401 on without saying so, and a sign-in sent on
+    that connection got no answer.
 - **A `Workflow` takes settings (#10).** `Workflow(settings=WorkflowSettings(...))`
   writes the server's workflow-level `settings`: `timeout`, `max_retries`,
   `budget` and `success` (`SuccessSettings`, with `all_of` and `any_of`, each a
