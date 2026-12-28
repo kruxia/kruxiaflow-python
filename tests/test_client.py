@@ -53,7 +53,13 @@ STARTED = {
 def clean_env():
     """Clear Kruxia Flow environment variables."""
     original = {
-        k: os.environ.get(k) for k in ["KRUXIAFLOW_API_URL", "KRUXIAFLOW_TOKEN"]
+        k: os.environ.get(k)
+        for k in [
+            "KRUXIAFLOW_API_URL",
+            "KRUXIAFLOW_TOKEN",
+            "KRUXIAFLOW_CLIENT_ID",
+            "KRUXIAFLOW_CLIENT_SECRET",
+        ]
     }
     for k in original:
         os.environ.pop(k, None)
@@ -80,7 +86,7 @@ class TestKruxiaFlowInit:
             api_token="test_token",
         )
         assert client._api_url == "http://localhost:8080"
-        assert client._api_token == "test_token"
+        assert client._client.headers["Authorization"] == "Bearer test_token"
         client.close()
 
     def test_init_strips_trailing_slash(self):
@@ -97,7 +103,7 @@ class TestKruxiaFlowInit:
 
         client = KruxiaFlow()
         assert client._api_url == "http://api.example.com"
-        assert client._api_token == "env_token"
+        assert client._client.headers["Authorization"] == "Bearer env_token"
         client.close()
 
     def test_init_raises_without_api_url(self):
@@ -141,7 +147,7 @@ class TestKruxiaFlowInit:
 
         assert httpx_mock.get_request().headers["Authorization"] == "Bearer tok"
 
-    def test_auth_error_without_token_says_no_token_was_set(
+    def test_auth_error_without_credentials_says_none_were_set(
         self, httpx_mock: HTTPXMock
     ):
         httpx_mock.add_response(
@@ -152,7 +158,7 @@ class TestKruxiaFlowInit:
 
         with (
             KruxiaFlow(api_url="http://localhost:8080") as client,
-            pytest.raises(AuthenticationError, match="no API token was set"),
+            pytest.raises(AuthenticationError, match="no credentials were set"),
         ):
             client.get_workflow("wf-123")
 
@@ -163,7 +169,7 @@ class TestKruxiaFlowInit:
             api_url="http://localhost:8080",
             api_token="${MY_TOKEN}",
         )
-        assert client._api_token == "resolved_token"
+        assert client._client.headers["Authorization"] == "Bearer resolved_token"
         client.close()
 
         del os.environ["MY_TOKEN"]
@@ -868,7 +874,7 @@ class TestAsyncKruxiaFlowInit:
             api_token="test_token",
         )
         assert client._api_url == "http://localhost:8080"
-        assert client._api_token == "test_token"
+        assert client._client.headers["Authorization"] == "Bearer test_token"
         await client.close()
 
     def test_init_raises_without_api_url(self):
@@ -918,7 +924,7 @@ class TestAsyncKruxiaFlowInit:
         assert httpx_mock.get_request().headers["Authorization"] == "Bearer tok"
 
     @pytest.mark.asyncio
-    async def test_auth_error_without_token_says_no_token_was_set(
+    async def test_auth_error_without_credentials_says_none_were_set(
         self, httpx_mock: HTTPXMock
     ):
         httpx_mock.add_response(
@@ -928,7 +934,7 @@ class TestAsyncKruxiaFlowInit:
         )
 
         async with AsyncKruxiaFlow(api_url="http://localhost:8080") as client:
-            with pytest.raises(AuthenticationError, match="no API token was set"):
+            with pytest.raises(AuthenticationError, match="no credentials were set"):
                 await client.get_workflow("wf-123")
 
     @pytest.mark.asyncio
@@ -947,7 +953,7 @@ class TestAsyncKruxiaFlowInit:
             api_url="http://localhost:8080",
             api_token="${ASYNC_TEST_TOKEN}",
         )
-        assert client._api_token == "resolved_async_token"
+        assert client._client.headers["Authorization"] == "Bearer resolved_async_token"
         await client.close()
 
         del os.environ["ASYNC_TEST_TOKEN"]

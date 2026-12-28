@@ -18,8 +18,6 @@ from kruxiaflow import (
     Workflow,
 )
 
-pytestmark = pytest.mark.usefixtures("no_token")
-
 
 def definition(name: str) -> Workflow:
     hello = Activity(
@@ -69,11 +67,12 @@ def test_a_token_the_dev_server_does_not_know_is_refused(dev_url, unique):
         client.deploy(definition(unique("dev_refused")))
 
 
-def test_no_token_on_a_server_that_requires_one_says_so(live_url, unique):
+def test_no_credentials_on_a_server_that_requires_them_says_so(live_url, unique):
     with (
         KruxiaFlow(api_url=live_url) as client,
-        pytest.raises(AuthenticationError, match="no API token was set") as raised,
+        pytest.raises(AuthenticationError, match="no credentials were set") as raised,
     ):
         client.deploy(definition(unique("no_token")))
 
+    assert "KRUXIAFLOW_CLIENT_SECRET" in str(raised.value)
     assert "KRUXIAFLOW_TOKEN" in str(raised.value)

@@ -520,7 +520,8 @@ from kruxiaflow import KruxiaFlow
 
 client = KruxiaFlow(
     api_url="http://localhost:8080",  # or set KRUXIAFLOW_API_URL
-    api_token="your_token",  # or set KRUXIAFLOW_TOKEN; omit for --insecure-dev
+    client_id="my-client",  # or set KRUXIAFLOW_CLIENT_ID
+    client_secret="your_secret",  # or set KRUXIAFLOW_CLIENT_SECRET
 )
 
 # Deploy workflow
@@ -560,10 +561,44 @@ client reports as `WorkflowNotFoundError`.
 ```python
 from kruxiaflow import AsyncKruxiaFlow
 
-async with AsyncKruxiaFlow(api_url="http://localhost:8080", api_token="your_token") as client:
+async with AsyncKruxiaFlow(
+    api_url="http://localhost:8080",
+    client_id="my-client",
+    client_secret="your_secret",
+) as client:
     result = await client.deploy(my_workflow)
     status = await client.get_workflow("a-workflow-id")
 ```
+
+### Authentication
+
+Both clients take the same credentials. Each argument has an environment
+variable that is read when the argument is not given.
+
+| Credential           | Arguments                    | Environment variables                              |
+|----------------------|------------------------------|----------------------------------------------------|
+| Client id and secret | `client_id`, `client_secret` | `KRUXIAFLOW_CLIENT_ID`, `KRUXIAFLOW_CLIENT_SECRET` |
+| Token or API key     | `api_token`                  | `KRUXIAFLOW_TOKEN`                                 |
+
+**With a client id and secret the client signs in itself.** It requests a
+token on its first request and keeps it. When the server answers 401, it
+requests a new token and sends the request once more. A token lasts 24 hours
+on the server's defaults, so this is the credential for a client that runs
+longer than that. The variables are the ones a worker reads, so code that
+makes a client inside a worker's environment needs nothing more.
+
+**A token is sent as it is.** The client cannot renew it: once the server
+refuses it, every call raises `AuthenticationError`. An API key (server 0.17.0
+and later, `kruxiaflow api-key create`) goes in the same place and does not
+expire unless it was created to.
+
+| Given                              | The client                                                         |
+|------------------------------------|--------------------------------------------------------------------|
+| A client id and secret             | Signs in, and again when its token is refused                      |
+| A token                            | Sends it                                                           |
+| Both                               | Sends the token first, and signs in when the server refuses it     |
+| Only one of the id and the secret  | Raises `ValueError` when it is made                                |
+| An id or secret the server refuses | Raises `AuthenticationError` on the first call, with the client id |
 
 ## Complete Example
 
