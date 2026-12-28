@@ -77,6 +77,7 @@ print(weather_workflow)
 ```python
 from kruxiaflow import KruxiaFlow
 
+# Signs in with KRUXIAFLOW_CLIENT_ID and KRUXIAFLOW_CLIENT_SECRET
 client = KruxiaFlow(api_url="http://localhost:8080")
 deployed = client.deploy(weather_workflow)
 print(f"Deployed: {deployed['name']} {deployed['version']}")
@@ -90,9 +91,15 @@ status = client.get_workflow(instance["workflow_id"])["status"]
 outputs = client.get_workflow_output(instance["workflow_id"])
 ```
 
-The client sends the token from `api_token` or `KRUXIAFLOW_TOKEN`. With neither, it
-sends no `Authorization` header, as a server started with
-`kruxiaflow serve --insecure-dev` expects.
+The client signs in with a client id and secret: `client_id` and
+`client_secret`, or `KRUXIAFLOW_CLIENT_ID` and `KRUXIAFLOW_CLIENT_SECRET`, the
+variables a worker reads. It requests a token on its first request, and a new
+one when the server refuses the one it has, so a client can run for longer
+than a token lasts. The server's quick start says
+[where an install's id and secret are](https://github.com/kruxia/kruxiaflow/blob/main/docs/quickstart.md#credentials).
+
+A token or an API key can be given instead, as `api_token` or
+`KRUXIAFLOW_TOKEN`. It is sent as it is, and the client cannot renew it.
 
 ### Write Python Activities with ScriptActivity
 

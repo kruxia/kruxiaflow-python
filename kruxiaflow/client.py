@@ -1,20 +1,24 @@
 """API client for Kruxia Flow server."""
 
 import os
+from collections.abc import Generator
 from typing import Any
 
 import httpx
 
 from .models import Workflow
 
-_NO_TOKEN_MESSAGE = (
-    "Authentication failed: no API token was set. Pass api_token or set the "
-    "KRUXIAFLOW_TOKEN environment variable."
+_TOKEN_PATH = "/api/v1/oauth/token"
+
+_NO_CREDENTIALS_MESSAGE = (
+    "Authentication failed: no credentials were set. Pass client_id and "
+    "client_secret (or set KRUXIAFLOW_CLIENT_ID and KRUXIAFLOW_CLIENT_SECRET), "
+    "or pass api_token (or set KRUXIAFLOW_TOKEN)."
 )
 
 
 def _resolve_token(api_token: str | None) -> str | None:
-    """Return the bearer token to send, or None to send no Authorization header.
+    """Return the bearer token to send, or None if no token was given.
 
     A ``"${VAR}"`` reference is replaced by that variable's value; if the
     variable is unset, raise ``ValueError``, since a token was clearly intended.
@@ -28,15 +32,39 @@ def _resolve_token(api_token: str | None) -> str | None:
     return token or None
 
 
-def _raise_no_token(response: httpx.Response) -> None:
-    """Response hook for a client with no token: explain a 401."""
+def _resolve_client_credentials(
+    client_id: str | None, client_secret: str | None
+) -> tuple[str, str] | None:
+    """Return the client id and secret to sign in with, or None if neither is set.
+
+    Each comes from its argument or, failing that, from the variable the worker
+    reads. One without the other raises ``ValueError``: it cannot sign in, and
+    sending requests with no credential would hide the mistake.
+    """
+    client_id = client_id or os.environ.get("KRUXIAFLOW_CLIENT_ID", "")
+    client_secret = client_secret or os.environ.get("KRUXIAFLOW_CLIENT_SECRET", "")
+    if client_id and not client_secret:
+        raise ValueError(
+            "client_id is set but client_secret is not. Pass client_secret or "
+            "set the KRUXIAFLOW_CLIENT_SECRET environment variable."
+        )
+    if client_secret and not client_id:
+        raise ValueError(
+            "client_secret is set but client_id is not. Pass client_id or "
+            "set the KRUXIAFLOW_CLIENT_ID environment variable."
+        )
+    return (client_id, client_secret) if client_id else None
+
+
+def _raise_no_credentials(response: httpx.Response) -> None:
+    """Response hook for a client with no credentials: explain a 401."""
     if response.status_code == 401:
-        raise AuthenticationError(_NO_TOKEN_MESSAGE)
+        raise AuthenticationError(_NO_CREDENTIALS_MESSAGE)
 
 
-async def _araise_no_token(response: httpx.Response) -> None:
-    """Async response hook for a client with no token: explain a 401."""
-    _raise_no_token(response)
+async def _araise_no_credentials(response: httpx.Response) -> None:
+    """Async response hook for a client with no credentials: explain a 401."""
+    _raise_no_credentials(response)
 
 
 class KruxiaFlowError(Exception):
@@ -61,6 +89,108 @@ class WorkflowAlreadyEndedError(KruxiaFlowError):
 
 class DuplicateWorkflowError(KruxiaFlowError):
     """A workflow was already started with this `unique_key`."""
+
+
+class _ClientCredentials(httpx.Auth):
+    """Signs in with a client id and secret, and again when a token is refused.
+
+    The token is requested on the first request and kept. When the server
+    answers 401, a new token is requested and the request is sent once more.
+    A token given at the start is the one tried first.
+
+    httpx drives `auth_flow` for both the sync and the async client, so both
+    sign in the same way. Requests made at the same time before the first
+    token arrives may each sign in; every token they get is a good one.
+    """
+
+    # The token is read from the body of the sign-in response
+    requires_response_body = True
+
+    def __init__(
+        self,
+        api_url: str,
+        client_id: str,
+        client_secret: str,
+        token: str | None = None,
+    ):
+        self._token_url = f"{api_url}{_TOKEN_PATH}"
+        self._client_id = client_id
+        self._client_secret = client_secret
+        self._token = token
+
+    def auth_flow(
+        self, request: httpx.Request
+    ) -> Generator[httpx.Request, httpx.Response, None]:
+        token = self._token
+        if token is None:
+            token = yield from self._sign_in(request)
+        request.headers["Authorization"] = f"Bearer {token}"
+        response = yield request
+
+        if response.status_code == 401:
+            # Unless another request has renewed the token in the meantime
+            if self._token == token:
+                yield from self._sign_in(request)
+            request.headers["Authorization"] = f"Bearer {self._token}"
+            yield request
+
+    def _sign_in(
+        self, request: httpx.Request
+    ) -> Generator[httpx.Request, httpx.Response, str]:
+        """Request a token with the client id and secret, and keep it."""
+        # A request built here has no timeout unless it is given the caller's
+        timeout = request.extensions.get("timeout")
+        response = yield httpx.Request(
+            "POST",
+            self._token_url,
+            json={
+                "grant_type": "client_credentials",
+                "client_id": self._client_id,
+                "client_secret": self._client_secret,
+            },
+            extensions={"timeout": timeout} if timeout else None,
+        )
+        if response.status_code in (400, 401):
+            reason = _server_message(response)
+            raise AuthenticationError(
+                "Authentication failed: the server refused the client "
+                f"credentials (client id '{self._client_id}')"
+                + (f": {reason}" if reason else "")
+            )
+        if response.status_code != 200:
+            raise KruxiaFlowError(
+                f"Token request failed: {response.status_code} - {response.text}"
+            )
+        try:
+            token = response.json()["access_token"]
+        except (ValueError, KeyError, TypeError) as error:
+            raise KruxiaFlowError(
+                "Token request failed: the server's answer has no access_token"
+            ) from error
+        self._token = token
+        return token
+
+
+def _authentication(
+    api_url: str,
+    api_token: str | None,
+    client_id: str | None,
+    client_secret: str | None,
+) -> tuple[dict[str, str] | None, httpx.Auth | None]:
+    """The headers and the auth a client sends its requests with.
+
+    - A client id and secret: the client signs in, starting from the token if
+      one is given too
+    - A token alone: it is sent as it is
+    - Neither: no `Authorization` header is sent
+    """
+    token = _resolve_token(api_token)
+    credentials = _resolve_client_credentials(client_id, client_secret)
+    if credentials:
+        return None, _ClientCredentials(api_url, *credentials, token=token)
+    if token:
+        return {"Authorization": f"Bearer {token}"}, None
+    return None, None
 
 
 # The server's routes. Both clients build their requests from the functions
@@ -171,7 +301,8 @@ class KruxiaFlow:
     Example:
         client = KruxiaFlow(
             api_url="http://localhost:8080",
-            api_token=os.environ["KRUXIAFLOW_TOKEN"]
+            client_id="kruxiaflow-local",
+            client_secret=os.environ["KRUXIAFLOW_CLIENT_SECRET"],
         )
 
         # Deploy a workflow definition
@@ -188,22 +319,33 @@ class KruxiaFlow:
         api_url: str | None = None,
         api_token: str | None = None,
         *,
+        client_id: str | None = None,
+        client_secret: str | None = None,
         timeout: float = 30.0,
     ):
         """Create a new Kruxia Flow client.
 
         Args:
             api_url: Base URL for the API server (default: KRUXIAFLOW_API_URL env var)
-            api_token: Bearer token for authentication (default: KRUXIAFLOW_TOKEN
-                env var). Optional: with no token, no Authorization header is
-                sent, as for a server started with ``kruxiaflow serve
-                --insecure-dev``. A ``"${VAR}"`` value is read from that
-                environment variable.
+            api_token: A token or an API key, sent as it is (default:
+                KRUXIAFLOW_TOKEN env var). A ``"${VAR}"`` value is read from
+                that environment variable. The client cannot renew a token:
+                when it expires, requests raise ``AuthenticationError``.
+            client_id: OAuth client id (default: KRUXIAFLOW_CLIENT_ID env var).
+                With a client id and secret the client signs in on its first
+                request, and signs in again when the server refuses its token.
+            client_secret: OAuth client secret (default:
+                KRUXIAFLOW_CLIENT_SECRET env var)
             timeout: Request timeout in seconds (default: 30.0)
 
+        Given both a token and a client id and secret, the client sends the
+        token first and signs in when the server refuses it. Given neither, it
+        sends no Authorization header.
+
         Raises:
-            ValueError: If api_url is not provided and not in environment, or
-                api_token is a ``"${VAR}"`` reference to an unset variable
+            ValueError: If api_url is not provided and not in environment,
+                only one of client_id and client_secret is set, or api_token
+                is a ``"${VAR}"`` reference to an unset variable
         """
         self._api_url = (api_url or os.environ.get("KRUXIAFLOW_API_URL", "")).rstrip(
             "/"
@@ -212,17 +354,19 @@ class KruxiaFlow:
             raise ValueError(
                 "api_url is required. Pass it directly or set KRUXIAFLOW_API_URL environment variable."
             )
-        self._api_token = _resolve_token(api_token)
+        headers, auth = _authentication(
+            self._api_url, api_token, client_id, client_secret
+        )
 
-        # No token: send no Authorization header, and explain a 401 if one comes.
+        # No credentials: send no Authorization header, and explain a 401 if
+        # one comes.
         self._client = httpx.Client(
             base_url=self._api_url,
-            headers=(
-                {"Authorization": f"Bearer {self._api_token}"}
-                if self._api_token
-                else None
+            headers=headers,
+            auth=auth,
+            event_hooks=(
+                None if headers or auth else {"response": [_raise_no_credentials]}
             ),
-            event_hooks=None if self._api_token else {"response": [_raise_no_token]},
             timeout=timeout,
         )
 
@@ -458,7 +602,8 @@ class AsyncKruxiaFlow:
     Example:
         async with AsyncKruxiaFlow(
             api_url="http://localhost:8080",
-            api_token=os.environ["KRUXIAFLOW_TOKEN"]
+            client_id="kruxiaflow-local",
+            client_secret=os.environ["KRUXIAFLOW_CLIENT_SECRET"],
         ) as client:
             result = await client.deploy(workflow)
     """
@@ -468,22 +613,33 @@ class AsyncKruxiaFlow:
         api_url: str | None = None,
         api_token: str | None = None,
         *,
+        client_id: str | None = None,
+        client_secret: str | None = None,
         timeout: float = 30.0,
     ):
         """Create a new async Kruxia Flow client.
 
         Args:
             api_url: Base URL for the API server (default: KRUXIAFLOW_API_URL env var)
-            api_token: Bearer token for authentication (default: KRUXIAFLOW_TOKEN
-                env var). Optional: with no token, no Authorization header is
-                sent, as for a server started with ``kruxiaflow serve
-                --insecure-dev``. A ``"${VAR}"`` value is read from that
-                environment variable.
+            api_token: A token or an API key, sent as it is (default:
+                KRUXIAFLOW_TOKEN env var). A ``"${VAR}"`` value is read from
+                that environment variable. The client cannot renew a token:
+                when it expires, requests raise ``AuthenticationError``.
+            client_id: OAuth client id (default: KRUXIAFLOW_CLIENT_ID env var).
+                With a client id and secret the client signs in on its first
+                request, and signs in again when the server refuses its token.
+            client_secret: OAuth client secret (default:
+                KRUXIAFLOW_CLIENT_SECRET env var)
             timeout: Request timeout in seconds (default: 30.0)
 
+        Given both a token and a client id and secret, the client sends the
+        token first and signs in when the server refuses it. Given neither, it
+        sends no Authorization header.
+
         Raises:
-            ValueError: If api_url is not provided and not in environment, or
-                api_token is a ``"${VAR}"`` reference to an unset variable
+            ValueError: If api_url is not provided and not in environment,
+                only one of client_id and client_secret is set, or api_token
+                is a ``"${VAR}"`` reference to an unset variable
         """
         self._api_url = (api_url or os.environ.get("KRUXIAFLOW_API_URL", "")).rstrip(
             "/"
@@ -492,17 +648,19 @@ class AsyncKruxiaFlow:
             raise ValueError(
                 "api_url is required. Pass it directly or set KRUXIAFLOW_API_URL environment variable."
             )
-        self._api_token = _resolve_token(api_token)
+        headers, auth = _authentication(
+            self._api_url, api_token, client_id, client_secret
+        )
 
-        # No token: send no Authorization header, and explain a 401 if one comes.
+        # No credentials: send no Authorization header, and explain a 401 if
+        # one comes.
         self._client = httpx.AsyncClient(
             base_url=self._api_url,
-            headers=(
-                {"Authorization": f"Bearer {self._api_token}"}
-                if self._api_token
-                else None
+            headers=headers,
+            auth=auth,
+            event_hooks=(
+                None if headers or auth else {"response": [_araise_no_credentials]}
             ),
-            event_hooks=None if self._api_token else {"response": [_araise_no_token]},
             timeout=timeout,
         )
 

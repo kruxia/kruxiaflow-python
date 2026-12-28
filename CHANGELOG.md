@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The clients sign in with a client id and secret (#27).** `KruxiaFlow` and
+  `AsyncKruxiaFlow` take `client_id` and `client_secret`, or read
+  `KRUXIAFLOW_CLIENT_ID` and `KRUXIAFLOW_CLIENT_SECRET`, the variables a worker
+  reads. The client requests a token on its first request, and on a 401
+  requests a new one and sends the request once more, so it can run for longer
+  than a token lasts (24 hours on the server's defaults). Before, the clients
+  took only a token, which a user had to request by other means and which the
+  client could not renew.
+  - A token (`api_token`, `KRUXIAFLOW_TOKEN`) still works and is sent as it is.
+  - Given both, the client sends the token first and signs in when the server
+    refuses it.
+  - Only one of the id and the secret raises `ValueError` when the client is
+    made.
+  - An id or secret the server refuses raises an `AuthenticationError` that
+    says so and names the client id.
 - **A `Workflow` takes settings (#10).** `Workflow(settings=WorkflowSettings(...))`
   writes the server's workflow-level `settings`: `timeout`, `max_retries`,
   `budget` and `success` (`SuccessSettings`, with `all_of` and `any_of`, each a

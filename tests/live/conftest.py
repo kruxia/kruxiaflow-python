@@ -97,12 +97,6 @@ def credentials() -> dict[str, str]:
 
 
 @pytest.fixture
-def no_token(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No token in the environment, whatever the shell running the tests has."""
-    monkeypatch.delenv("KRUXIAFLOW_TOKEN", raising=False)
-
-
-@pytest.fixture
 def client(live_url: str, token: str) -> Iterator[KruxiaFlow]:
     with KruxiaFlow(api_url=live_url, api_token=token) as client:
         yield client

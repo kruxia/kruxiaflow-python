@@ -116,9 +116,9 @@ This prints the compiled YAML workflow definition.
 ```python
 from kruxiaflow import KruxiaFlow
 
-# Deploy to a running Kruxia Flow server
-# The token comes from KRUXIAFLOW_TOKEN (or pass api_token=...); without
-# either, as for an --insecure-dev server, the client sends none
+# Deploy to a running Kruxia Flow server. The client signs in with
+# KRUXIAFLOW_CLIENT_ID and KRUXIAFLOW_CLIENT_SECRET (or pass client_id=...
+# and client_secret=...)
 client = KruxiaFlow(api_url="http://localhost:8080")
 
 # Deploy the workflow definition
@@ -133,9 +133,18 @@ instance = client.start_workflow(
 print(f"Started workflow: {instance['workflow_id']}")
 ```
 
-The token is optional. With no `api_token` and no `KRUXIAFLOW_TOKEN`, the client
-sends no `Authorization` header, which is what a development server started with
-`kruxiaflow serve --insecure-dev` expects.
+Set the two variables before running it. The server's quick start says
+[where an install's client id and secret are](https://github.com/kruxia/kruxiaflow/blob/main/docs/quickstart.md#credentials):
+
+```bash
+export KRUXIAFLOW_CLIENT_ID=kruxiaflow-local
+export KRUXIAFLOW_CLIENT_SECRET=your_secret
+python my_workflow.py
+```
+
+The client requests a token on its first request, and a new one when the
+server refuses the one it has. [Authentication](workflow-definitions.md#authentication)
+has the other ways to give a client its credentials.
 
 ## Key Concepts
 
