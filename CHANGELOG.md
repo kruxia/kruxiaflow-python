@@ -44,6 +44,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A worker signs in again on a connection of its own (#31).** When its
+  token was refused, the worker's client signed in again on the connection
+  the refusal came on. The server may close that connection without saying
+  so (it does, up to 0.17.0, when it refuses a request before the request's
+  body has arrived), and the sign-in then got no answer: `Server disconnected
+  without sending a response`. It is a race, at the moment a token expires
+  (24 hours on the server's defaults). A poll or a heartbeat it happened to
+  was tried again later. A completion it happened to was reported as a
+  failure to be retried, so an activity that had finished ran again. The
+  sign-in is now sent on its own connection, as the clients' is (#30).
 - **`iteration_scoped`, `streaming` and `cache` are written where the server
   reads them (#6).** The first two were written under an activity's
   `settings`, and `cache` as a map (`enabled`, `ttl`, `key`); a server from
