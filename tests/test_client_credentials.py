@@ -7,6 +7,8 @@ on its first request, and again when the server refuses the one it has.
 
 import asyncio
 import json
+import socket
+import threading
 
 import httpx
 import pytest
@@ -194,7 +196,7 @@ class TestRenewing:
     def test_a_token_another_request_renewed_is_used_as_it_is(self):
         """Two requests refused at once: the second does not sign in again."""
         auth = _ClientCredentials(URL, "my-client", "my-secret", token="old")
-        flow = auth.auth_flow(httpx.Request("GET", WORKFLOW_URL))
+        flow = auth.sync_auth_flow(httpx.Request("GET", WORKFLOW_URL))
         assert next(flow).headers["Authorization"] == "Bearer old"
 
         # Another request was refused first, and has signed in
@@ -203,6 +205,125 @@ class TestRenewing:
 
         assert again.url == WORKFLOW_URL
         assert again.headers["Authorization"] == "Bearer renewed"
+
+    def test_the_async_flow_uses_a_renewed_token_as_it_is_too(self):
+        async def run() -> httpx.Request:
+            auth = _ClientCredentials(URL, "my-client", "my-secret", token="old")
+            flow = auth.async_auth_flow(httpx.Request("GET", WORKFLOW_URL))
+            await flow.__anext__()
+            auth._token = "renewed"
+            again = await flow.asend(httpx.Response(401))
+            await flow.aclose()
+            return again
+
+        again = asyncio.run(run())
+
+        assert again.url == WORKFLOW_URL
+        assert again.headers["Authorization"] == "Bearer renewed"
+
+
+class ClosingServer:
+    """A server that closes a connection it has answered 401 on, without
+    saying so in the answer.
+
+    The Kruxia Flow server does this when it refuses a request before the
+    request's body has arrived. The client still holds the connection as one
+    it can use, and a request sent on it gets no answer.
+
+    Here the connection is closed when the next request arrives, wherever it
+    arrives, so that every run has the same order of events.
+    """
+
+    def __init__(self):
+        self._listener = socket.create_server(("127.0.0.1", 0))
+        self.url = f"http://127.0.0.1:{self._listener.getsockname()[1]}"
+        self.requests: list[tuple[str, str | None]] = []
+        self._refused: list[socket.socket] = []
+        self._lock = threading.Lock()
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def close(self) -> None:
+        self._listener.close()
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                connection, _ = self._listener.accept()
+            except OSError:
+                return
+            threading.Thread(
+                target=self._serve, args=(connection,), daemon=True
+            ).start()
+
+    def _serve(self, connection: socket.socket) -> None:
+        with connection, connection.makefile("rb") as reader:
+            while request_line := reader.readline():
+                headers = {}
+                for line in iter(reader.readline, b"\r\n"):
+                    name, _, value = line.decode().partition(":")
+                    headers[name.strip().lower()] = value.strip()
+                reader.read(int(headers.get("content-length", 0)))
+                path = request_line.split()[1].decode()
+                authorization = headers.get("authorization")
+
+                with self._lock:
+                    self.requests.append((path, authorization))
+                    refused, self._refused = self._refused, []
+                for other in refused:
+                    other.shutdown(socket.SHUT_RDWR)
+                if connection in refused:
+                    return
+
+                if path == "/api/v1/oauth/token":
+                    status, answer = "200 OK", token("fresh")
+                elif authorization == "Bearer fresh":
+                    status, answer = "200 OK", {"workflow_id": "wf-1"}
+                else:
+                    status, answer = "401 Unauthorized", {}
+                    with self._lock:
+                        self._refused.append(connection)
+                body = json.dumps(answer).encode()
+                connection.sendall(
+                    f"HTTP/1.1 {status}\r\nContent-Type: application/json\r\n"
+                    f"Content-Length: {len(body)}\r\n\r\n".encode()
+                    + body
+                )
+
+
+@pytest.fixture
+def closing_server():
+    server = ClosingServer()
+    yield server
+    server.close()
+
+
+class TestAConnectionTheServerClosed:
+    """The server may close the connection it answered 401 on. The sign-in
+    that follows is sent on a connection of its own, so it is answered."""
+
+    EXPECTED = (
+        ("/api/v1/workflows/wf-1", "Bearer stale"),
+        ("/api/v1/oauth/token", None),
+        ("/api/v1/workflows/wf-1", "Bearer fresh"),
+    )
+
+    def test_the_sync_client_signs_in_and_is_answered(self, closing_server):
+        with KruxiaFlow(
+            api_url=closing_server.url, api_token="stale", **CREDENTIALS
+        ) as client:
+            assert client.get_workflow("wf-1") == {"workflow_id": "wf-1"}
+
+        assert tuple(closing_server.requests) == self.EXPECTED
+
+    def test_the_async_client_signs_in_and_is_answered(self, closing_server):
+        async def run() -> dict:
+            async with AsyncKruxiaFlow(
+                api_url=closing_server.url, api_token="stale", **CREDENTIALS
+            ) as client:
+                return await client.get_workflow("wf-1")
+
+        assert asyncio.run(run()) == {"workflow_id": "wf-1"}
+        assert tuple(closing_server.requests) == self.EXPECTED
 
 
 class TestATokenAndCredentials:
