@@ -864,3 +864,57 @@ class TestWorkerApiClientConcurrentToken:
             assert len(token_requests) == 1
         finally:
             await client.close()
+
+
+class TestWorkerApiClientAConnectionTheServerClosed:
+    """The server may close the connection it answered 401 on. The sign-in
+    that follows is sent on a connection of its own, so it is answered."""
+
+    @pytest.mark.asyncio
+    async def test_a_poll_signs_in_and_is_answered(self, closing_server):
+        closing_server.answer = {"activities": []}
+        client = WorkerApiClient(
+            api_url=closing_server.url,
+            client_id="test-client",
+            client_secret="test-secret",
+        )
+        # The token the worker holds stops being accepted
+        client._token = "stale"
+        try:
+            activities = await client.poll_activities(
+                worker="python", worker_id="worker-1", max_activities=1
+            )
+        finally:
+            await client.close()
+
+        assert activities == []
+        assert closing_server.requests == [
+            ("/api/v1/workers/poll", "Bearer stale"),
+            ("/api/v1/oauth/token", None),
+            ("/api/v1/workers/poll", "Bearer fresh"),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_completion_signs_in_and_is_answered(self, closing_server):
+        """A completion that got no answer would be reported as a failure."""
+        closing_server.answer = {}
+        activity_id = uuid4()
+        client = WorkerApiClient(
+            api_url=closing_server.url,
+            client_id="test-client",
+            client_secret="test-secret",
+        )
+        client._token = "stale"
+        try:
+            await client.complete_activity(
+                activity_id=activity_id, worker_id="worker-1", output={"done": True}
+            )
+        finally:
+            await client.close()
+
+        complete = f"/api/v1/activities/{activity_id}/complete"
+        assert closing_server.requests == [
+            (complete, "Bearer stale"),
+            ("/api/v1/oauth/token", None),
+            (complete, "Bearer fresh"),
+        ]

@@ -22,6 +22,10 @@ if TYPE_CHECKING:
     from .storage import FileMetadata
 
 
+# Seconds a request to the server may take
+_TIMEOUT = 30.0
+
+
 class PendingActivity(BaseModel):
     """Activity claimed from the queue. Mirrors Rust PendingActivity."""
 
@@ -52,22 +56,33 @@ class WorkerApiClient:
         self._client_secret = client_secret
         self._token: str | None = None
         self._lock = asyncio.Lock()
-        self._http = httpx.AsyncClient(timeout=30.0)
+        self._http = httpx.AsyncClient(timeout=_TIMEOUT)
 
     async def close(self) -> None:
         """Close HTTP client."""
         await self._http.aclose()
 
     async def _obtain_token(self) -> str:
-        """Obtain access token via OAuth client credentials flow."""
-        response = await self._http.post(
-            f"{self._api_url}/api/v1/oauth/token",
-            json={
-                "grant_type": "client_credentials",
-                "client_id": self._client_id,
-                "client_secret": self._client_secret,
-            },
-        )
+        """Obtain access token via OAuth client credentials flow.
+
+        The sign-in is sent on a connection of its own, never on one the
+        worker has used. A server may close the connection it answered 401 on
+        without saying so (the Kruxia Flow server does, up to 0.17.0, when it
+        refuses a request before the request's body has arrived), and a
+        sign-in sent on that connection gets no answer. By the time the
+        sign-in has been answered, the worker's own connections show that the
+        server closed them, and the request that was refused is sent again on
+        one that is open.
+        """
+        async with httpx.AsyncClient(timeout=_TIMEOUT) as sign_in:
+            response = await sign_in.post(
+                f"{self._api_url}/api/v1/oauth/token",
+                json={
+                    "grant_type": "client_credentials",
+                    "client_id": self._client_id,
+                    "client_secret": self._client_secret,
+                },
+            )
         if response.status_code != 200:
             raise AuthenticationError(
                 f"Token request failed: {response.status_code} - {response.text}"
